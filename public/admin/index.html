@@ -1,0 +1,1523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Dashboard — Media Share</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/admin/admin.css?v=2.1">
+</head>
+<body>
+  <div id="app">
+    <!-- Login Screen -->
+    <div id="login-screen" class="login-screen">
+      <div class="login-card">
+        <div class="login-header">
+          <div class="login-logo">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+              <path d="M2 17l10 5 10-5"/>
+              <path d="M2 12l10 5 10-5"/>
+            </svg>
+          </div>
+          <h1>Admin Login</h1>
+          <p class="login-subtitle">Access the content management dashboard</p>
+        </div>
+        
+        <form id="login-form" class="login-form">
+          <div class="form-group">
+            <label for="username" class="form-label">Username</label>
+            <input 
+              type="text" 
+              id="username" 
+              name="username" 
+              class="form-input" 
+              placeholder="Enter your username"
+              autocomplete="username"
+              required
+            >
+          </div>
+          
+          <div class="form-group">
+            <label for="password" class="form-label">Password</label>
+            <input 
+              type="password" 
+              id="password" 
+              name="password" 
+              class="form-input" 
+              placeholder="Enter your password"
+              autocomplete="current-password"
+              required
+            >
+          </div>
+          
+          <div id="login-error" class="error-message" style="display: none;"></div>
+          
+          <button type="submit" class="btn btn-primary btn-full" id="login-btn">
+            <span class="btn-text">Sign In</span>
+            <span class="btn-loading" style="display: none;">
+              <svg class="spinner" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10" stroke-opacity="0.25"/>
+                <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/>
+              </svg>
+              Signing in...
+            </span>
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Dashboard -->
+    <div id="dashboard" class="dashboard" style="display: none;">
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <div class="sidebar-logo">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+              <path d="M2 17l10 5 10-5"/>
+              <path d="M2 12l10 5 10-5"/>
+            </svg>
+          </div>
+          <span class="sidebar-title">Admin</span>
+        </div>
+        
+        <nav class="sidebar-nav">
+          <a href="#" class="nav-item active" data-view="overview">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7"/>
+              <rect x="14" y="3" width="7" height="7"/>
+              <rect x="14" y="14" width="7" height="7"/>
+              <rect x="3" y="14" width="7" height="7"/>
+            </svg>
+            <span>Overview</span>
+          </a>
+          <a href="#" class="nav-item" data-view="subjects">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+            <span>Profiles</span>
+          </a>
+          <a href="#" class="nav-item" data-view="users">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+              <circle cx="12" cy="7" r="4"/>
+            </svg>
+            <span>Users</span>
+          </a>
+          <a href="#" class="nav-item" data-view="media-library">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <polyline points="21,15 16,10 5,21"/>
+            </svg>
+            <span>Media Library</span>
+          </a>
+          <a href="#" class="nav-item" data-view="alerts">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+            <span>Facial Alerts</span>
+            <span id="alerts-nav-badge" class="nav-badge" style="display: none;">0</span>
+          </a>
+          <a href="#" class="nav-item" data-view="ai-config">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+              <path d="M5 3v4"/>
+              <path d="M19 17v4"/>
+              <path d="M3 5h4"/>
+              <path d="M17 19h4"/>
+            </svg>
+            <span>AI Configuration</span>
+          </a>
+          <a href="#" class="nav-item" data-view="ui-settings">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+              <line x1="3" y1="9" x2="21" y2="9"/>
+              <line x1="9" y1="21" x2="9" y2="9"/>
+            </svg>
+            <span>UI Settings</span>
+          </a>
+        </nav>
+        
+        <div class="sidebar-footer">
+          <div class="admin-user">
+            <div class="admin-avatar">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                <circle cx="12" cy="7" r="4"/>
+              </svg>
+            </div>
+            <div class="admin-info">
+              <span class="admin-name" id="admin-name">Admin</span>
+              <span class="admin-role">Administrator</span>
+            </div>
+          </div>
+          <button id="logout-btn" class="btn btn-ghost btn-icon" title="Sign out">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+              <polyline points="16,17 21,12 16,7"/>
+              <line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Content -->
+      <main class="main-content">
+        <!-- Overview View -->
+        <section id="view-overview" class="view active">
+          <div class="view-header">
+            <h1>Dashboard Overview</h1>
+            <p class="view-subtitle">Monitor your platform activity</p>
+          </div>
+          
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-users">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                  <circle cx="9" cy="7" r="4"/>
+                  <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-users">0</span>
+                <span class="stat-label">Total Users</span>
+              </div>
+            </div>
+            
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-subjects">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+                  <path d="M2 17l10 5 10-5"/>
+                  <path d="M2 12l10 5 10-5"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-subjects">0</span>
+                <span class="stat-label">Active Subjects</span>
+              </div>
+            </div>
+            
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-media">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                  <circle cx="8.5" cy="8.5" r="1.5"/>
+                  <polyline points="21,15 16,10 5,21"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-media">0</span>
+                <span class="stat-label">Media Items</span>
+              </div>
+            </div>
+            
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-likes">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-likes">0</span>
+                <span class="stat-label">Total Likes</span>
+              </div>
+            </div>
+          </div>
+          
+          <div class="quick-actions">
+            <h2>Quick Actions</h2>
+            <div class="action-buttons">
+              <button class="action-btn" id="btn-new-subject">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19"/>
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                </svg>
+                <span>New Subject</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Subjects View -->
+        <section id="view-subjects" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1>Subjects</h1>
+              <p class="view-subtitle">Manage content categories</p>
+            </div>
+            <button class="btn btn-primary" id="btn-add-subject">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19"/>
+                <line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              Add Subject
+            </button>
+          </div>
+          
+          <div class="filter-toolbar">
+            <div class="filter-group">
+              <div class="search-bar">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="subject-search" class="search-input" placeholder="Search subjects...">
+              </div>
+            </div>
+            
+            <div class="filter-group">
+              <select id="subject-filter-status" class="filter-select">
+                <option value="">All Status</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+              
+              <select id="subject-filter-featured" class="filter-select">
+                <option value="">All Featured</option>
+                <option value="true">Featured</option>
+                <option value="false">Not Featured</option>
+              </select>
+              
+              <select id="subject-filter-date" class="filter-select">
+                <option value="">All Time</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="90d">Last 90 Days</option>
+              </select>
+              
+              <select id="subject-filter-avatar" class="filter-select">
+                <option value="">Avatar: Any</option>
+                <option value="true">Has Avatar</option>
+                <option value="false">No Avatar</option>
+              </select>
+            </div>
+            
+            <button class="btn btn-ghost btn-sm" id="subject-clear-filters" style="display: none;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18"/>
+                <line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+              Clear Filters
+            </button>
+          </div>
+          
+          <div id="subject-active-filters" class="active-filters"></div>
+          
+          <!-- Subjects List Header -->
+          <div class="data-list-header" id="subjects-list-header">
+            <div class="data-list-header-cell data-list-checkbox-cell">
+              <label class="data-checkbox-wrapper" onclick="event.stopPropagation()">
+                <input type="checkbox" class="data-checkbox" id="select-all-subjects">
+              </label>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="name" data-type="subjects">
+              <span>Name</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="is_active" data-type="subjects">
+              <span>Status</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="is_featured" data-type="subjects">
+              <span>Featured</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="media_count" data-type="subjects">
+              <span>Media</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="created_at" data-type="subjects">
+              <span>Created</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell data-list-actions-cell">Actions</div>
+          </div>
+          
+          <div id="subjects-list" class="data-list">
+            <!-- Subjects will be loaded here -->
+          </div>
+          
+          <div id="subjects-pagination" class="pagination"></div>
+        </section>
+        
+        <!-- Bulk Action Bar -->
+        <div id="bulk-action-bar" class="bulk-action-bar">
+          <div class="bulk-info">
+            <span class="bulk-count"><span id="bulk-selection-count">0</span> <span id="bulk-selection-type">items</span> selected</span>
+          </div>
+          <div class="bulk-actions">
+            <button class="bulk-btn" data-action="activate" title="Activate">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+              Activate
+            </button>
+            <button class="bulk-btn" data-action="deactivate" title="Deactivate">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              Deactivate
+            </button>
+            <button class="bulk-btn" data-action="feature" title="Feature">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+              </svg>
+              Feature
+            </button>
+            <button class="bulk-btn" data-action="unfeature" title="Unfeature">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                <line x1="3" y1="3" x2="21" y2="21"/>
+              </svg>
+              Unfeature
+            </button>
+            <button class="bulk-btn bulk-btn-danger" data-action="delete" title="Delete">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+              Delete
+            </button>
+            <button class="bulk-btn bulk-btn-clear" onclick="clearSelection(state.currentPage === 'subjects' ? 'subject' : 'user')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18"/>
+                <line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+              Clear
+            </button>
+          </div>
+        </div>
+
+        <!-- Users View -->
+        <section id="view-users" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1>Users</h1>
+              <p class="view-subtitle">View registered users</p>
+            </div>
+          </div>
+          
+          <div class="filter-toolbar">
+            <div class="filter-group">
+              <div class="search-bar">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="user-search" class="search-input" placeholder="Search users...">
+              </div>
+            </div>
+            
+            <div class="filter-group">
+              <select id="user-filter-role" class="filter-select">
+                <option value="">All Roles</option>
+                <option value="admin">Admin</option>
+                <option value="user">User</option>
+              </select>
+              
+              <select id="user-filter-date" class="filter-select">
+                <option value="">All Time</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="90d">Last 90 Days</option>
+              </select>
+              
+              <select id="user-filter-avatar" class="filter-select">
+                <option value="">Avatar: Any</option>
+                <option value="true">Has Avatar</option>
+                <option value="false">No Avatar</option>
+              </select>
+            </div>
+            
+            <button class="btn btn-ghost btn-sm" id="user-clear-filters" style="display: none;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18"/>
+                <line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+              Clear Filters
+            </button>
+          </div>
+          <div id="user-active-filters" class="active-filters"></div>
+          
+          <!-- Users List Header -->
+          <div class="data-list-header" id="users-list-header">
+            <div class="data-list-header-cell data-list-checkbox-cell">
+              <label class="data-checkbox-wrapper" onclick="event.stopPropagation()">
+                <input type="checkbox" class="data-checkbox" id="select-all-users">
+              </label>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="username" data-type="users">
+              <span>Username</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="email" data-type="users">
+              <span>Email</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="is_admin" data-type="users">
+              <span>Role</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="is_active" data-type="users">
+              <span>Status</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell sortable" data-sort="created_at" data-type="users">
+              <span>Joined</span>
+              <span class="sort-indicator"></span>
+            </div>
+            <div class="data-list-header-cell data-list-actions-cell">Actions</div>
+          </div>
+          
+          <div id="users-list" class="data-list">
+            <!-- Users will be loaded here -->
+          </div>
+          
+          <div id="users-pagination" class="pagination"></div>
+        </section>
+
+        <!-- Media Library View -->
+        <section id="view-media-library" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1>Media Library</h1>
+              <p class="view-subtitle">Manage all media across subjects</p>
+            </div>
+            <div class="view-header-actions">
+              <div class="view-mode-toggle" role="group" aria-label="View Mode">
+                <button type="button" class="view-toggle-btn active" id="btn-view-grid" onclick="setMediaView('grid')" title="Grid View">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="7" height="7"/>
+                    <rect x="14" y="3" width="7" height="7"/>
+                    <rect x="14" y="14" width="7" height="7"/>
+                    <rect x="3" y="14" width="7" height="7"/>
+                  </svg>
+                  <span>Grid</span>
+                </button>
+                <button type="button" class="view-toggle-btn" id="btn-view-list" onclick="setMediaView('list')" title="List View">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="8" y1="6" x2="21" y2="6"/>
+                    <line x1="8" y1="12" x2="21" y2="12"/>
+                    <line x1="8" y1="18" x2="21" y2="18"/>
+                    <line x1="3" y1="6" x2="3.01" y2="6"/>
+                    <line x1="3" y1="12" x2="3.01" y2="12"/>
+                    <line x1="3" y1="18" x2="3.01" y2="18"/>
+                  </svg>
+                  <span>List</span>
+                </button>
+              </div>
+              <button class="btn btn-primary" id="btn-upload-media">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17,8 12,3 7,8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                Upload Media
+              </button>
+            </div>
+          </div>
+          
+          <div class="filter-toolbar">
+            <div class="filter-group">
+              <div class="search-bar">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="media-search" class="search-input" placeholder="Search by filename or subject...">
+              </div>
+            </div>
+            
+            <div class="filter-group">
+              <select id="media-filter-subject" class="filter-select">
+                <option value="">All Subjects</option>
+              </select>
+              
+              <select id="media-filter-type" class="filter-select">
+                <option value="">All Types</option>
+                <option value="image">Image</option>
+                <option value="video">Video</option>
+              </select>
+              
+              <input type="date" id="media-filter-date-from" class="filter-select filter-date" placeholder="From">
+              <input type="date" id="media-filter-date-to" class="filter-select filter-date" placeholder="To">
+            </div>
+            
+            <button class="btn btn-ghost btn-sm" id="media-clear-filters" style="display: none;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18"/>
+                <line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+              Clear Filters
+            </button>
+          </div>
+          
+          <div id="media-active-filters" class="active-filters"></div>
+          
+          <!-- Media List View (Table) -->
+          <div id="media-list-view" class="media-list-view" style="display: none;">
+            <div class="media-list-header" id="media-list-header">
+              <div class="media-list-header-cell sortable" data-sort="original_url" data-type="media">
+                <span>Filename</span>
+                <span class="sort-indicator"></span>
+              </div>
+              <div class="media-list-header-cell sortable" data-sort="subject_name" data-type="media">
+                <span>Subject</span>
+                <span class="sort-indicator"></span>
+              </div>
+              <div class="media-list-header-cell sortable" data-sort="type" data-type="media">
+                <span>Type</span>
+                <span class="sort-indicator"></span>
+              </div>
+              <div class="media-list-header-cell sortable" data-sort="file_size" data-type="media">
+                <span>Size</span>
+                <span class="sort-indicator"></span>
+              </div>
+              <div class="media-list-header-cell sortable" data-sort="created_at" data-type="media">
+                <span>Date</span>
+                <span class="sort-indicator"></span>
+              </div>
+              <div class="media-list-header-cell media-actions-header-cell">Actions</div>
+            </div>
+            
+            <div id="media-list" class="media-list-container">
+              <!-- Media items will be loaded here -->
+            </div>
+          </div>
+          
+          <!-- Media Grid View -->
+          <div id="media-grid-view" class="media-grid-view">
+            <div id="media-grid" class="media-grid">
+              <!-- Media items will be loaded here -->
+            </div>
+          </div>
+          
+          <div id="media-pagination" class="media-pagination-wrapper pagination"></div>
+        </section>
+
+        <!-- AI Configuration View -->
+        <section id="view-ai-config" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1>AI, Cloud Storage & Database Configuration</h1>
+              <p class="view-subtitle">Configure Vision LLMs, Face Recognition, Cloud Storage (ImgLink & Catbox), and Supabase PostgreSQL persistence.</p>
+            </div>
+            <button class="btn btn-primary" id="btn-save-ai-config" onclick="saveAISettings()">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                <polyline points="17 21 17 13 7 13 7 21"/>
+                <polyline points="7 3 7 8 15 8"/>
+              </svg>
+              Save Configuration
+            </button>
+          </div>
+
+          <div class="ai-config-grid">
+            <!-- LLM Settings Card -->
+            <div class="card ai-card">
+              <div class="ai-card-header">
+                <div class="ai-card-icon llm-icon">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Vision LLM Configuration</h3>
+                  <p class="ai-card-desc">Used for avatar image analysis to extract country, estimated age, matching name, and glamorous bio.</p>
+                </div>
+              </div>
+
+              <div class="ai-form-body">
+                <div class="form-group">
+                  <label class="form-label">Endpoint Preset</label>
+                  <select id="llm-preset" class="form-select" onchange="applyLLMPreset(this.value)">
+                    <option value="ollama">Ollama (Local default: http://localhost:11434/v1)</option>
+                    <option value="lmstudio">LM Studio (Local: http://localhost:1234/v1)</option>
+                    <option value="openai">OpenAI (Cloud: https://api.openai.com/v1)</option>
+                    <option value="custom">Custom Endpoint</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="llm-endpoint">LLM API Endpoint *</label>
+                  <input type="text" id="llm-endpoint" class="form-input" placeholder="http://localhost:11434/v1">
+                  <span class="form-hint">OpenAI-compatible chat completions endpoint (e.g., Ollama, LM Studio, vLLM, OpenAI).</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="llm-api-key">API Key <span class="badge-optional">(Optional for local LLMs)</span></label>
+                  <div class="input-with-toggle">
+                    <input type="password" id="llm-api-key" class="form-input" placeholder="Leave empty for local Ollama / LM Studio">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('llm-api-key')">Show</button>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="llm-model">Model Name</label>
+                  <input type="text" id="llm-model" class="form-input" placeholder="llama3.2-vision, llava, or gpt-4o">
+                  <span class="form-hint">Must support vision/multimodal input for avatar analysis.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="llm-prompt">Custom Extraction System Prompt</label>
+                  <textarea id="llm-prompt" class="form-textarea" style="min-height: 80px;" placeholder="Leave blank to use default creative profiler prompt"></textarea>
+                </div>
+
+                <div class="ai-card-actions">
+                  <button type="button" class="btn btn-secondary" id="btn-test-llm" onclick="testLLMConnection()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                    </svg>
+                    Test LLM Connection
+                  </button>
+                  <span id="test-llm-result" class="test-result-indicator"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Face Recognition Card -->
+            <div class="card ai-card">
+              <div class="ai-card-header">
+                <div class="ai-card-icon face-icon">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <path d="M8 14s1.5 2 4 2 4-2 4-2"/>
+                    <line x1="9" y1="9" x2="9.01" y2="9"/>
+                    <line x1="15" y1="9" x2="15.01" y2="9"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Face Recognition & Similarity Engine</h3>
+                  <p class="ai-card-desc">Powered by Hugging Face Space (<code>oxrynajtae/FaceComparision</code>). Model is pre-configured with InsightFace 512-dim embeddings for instant sequential and 1-to-N profile matching.</p>
+                </div>
+              </div>
+
+              <div class="ai-form-body">
+                <div style="margin-bottom: 14px;">
+                  <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 12px; font-size: 12px; font-weight: 500; background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25);">
+                    <span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981;"></span>
+                    Model: InsightFace buffalo_l (512-dim ArcFace) &bull; Fixed on HF Space
+                  </span>
+                </div>
+
+                <div class="form-row" style="display: flex; gap: 16px;">
+                  <div class="form-group" style="flex: 1;">
+                    <label class="form-label" for="face-duplicate-threshold">
+                      Duplicate Profile Alert Threshold: <strong id="val-dup-thresh">75%</strong>
+                    </label>
+                    <input type="range" id="face-duplicate-threshold" min="50" max="99" step="1" value="75" class="form-range" oninput="document.getElementById('val-dup-thresh').textContent = this.value + '%'">
+                    <span class="form-hint">Flag profiles if avatars share &ge; this match percentage.</span>
+                  </div>
+
+                  <div class="form-group" style="flex: 1;">
+                    <label class="form-label" for="face-consistency-threshold">
+                      Media Consistency Threshold: <strong id="val-cons-thresh">60%</strong>
+                    </label>
+                    <input type="range" id="face-consistency-threshold" min="40" max="95" step="1" value="60" class="form-range" oninput="document.getElementById('val-cons-thresh').textContent = this.value + '%'">
+                    <span class="form-hint">Flag media as inconsistent if face match is below this threshold.</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-checkbox">
+                    <input type="checkbox" id="ai-auto-check" checked>
+                    <span>Automatically run duplicate checks & media consistency checks on upload</span>
+                  </label>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="face-endpoint">Hugging Face Space / API Endpoint</label>
+                  <input type="text" id="face-endpoint" class="form-input" placeholder="oxrynajtae/FaceComparision">
+                  <span class="form-hint">Default: <code>oxrynajtae/FaceComparision</code>. Uses Gradio <code>/compare_faces</code> & <code>/detect_faces</code>.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="face-api-key">Hugging Face Token <span class="badge-optional">(Optional)</span></label>
+                  <input type="password" id="face-api-key" class="form-input" placeholder="hf_... (Only required if Space is private or for higher rate limits)">
+                </div>
+
+                <div class="ai-card-actions">
+                  <button type="button" class="btn btn-secondary" id="btn-test-face" onclick="testFaceConnection()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                    </svg>
+                    Test Face API
+                  </button>
+                  <span id="test-face-result" class="test-result-indicator"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cloud Media Storage Card (ImgLink.cc & Catbox.moe) -->
+            <div class="card ai-card">
+              <div class="ai-card-header">
+                <div class="ai-card-icon" style="background: rgba(14, 165, 233, 0.15); color: #0ea5e9;">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Cloud Media Storage (ImgLink & Catbox)</h3>
+                  <p class="ai-card-desc">Offload images to ImgLink.cc and videos to Catbox.moe to prevent Render RAM & ephemeral disk exhaustion.</p>
+                </div>
+              </div>
+
+              <div class="ai-form-body">
+                <div class="form-group">
+                  <label class="form-label" for="storage-provider">Active Storage Engine</label>
+                  <select id="storage-provider" class="form-select">
+                    <option value="cloud">Cloud Storage (Images & Posters &rarr; ImgLink.cc, Videos &rarr; Catbox.moe)</option>
+                    <option value="local">Local Server Disk (/uploads - Ephemeral on Render)</option>
+                  </select>
+                  <span class="form-hint">Cloud mode uses zero local disk and avoids memory exhaustion on Render.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="imglink-api-key">ImgLink.cc API Key <span class="badge-optional">(Optional - anonymous works)</span></label>
+                  <div class="input-with-toggle">
+                    <input type="password" id="imglink-api-key" class="form-input" placeholder="Enter ImgLink API Key">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('imglink-api-key')">Show</button>
+                  </div>
+                  <span class="form-hint">Generated in your <a href="https://imglink.cc/dashboard/api-keys" target="_blank" style="color: var(--color-primary); text-decoration: underline;">ImgLink Dashboard</a>. <strong>Required for remote deletion:</strong> ImgLink API requires an API key to delete images from CDN. If blank, anonymous uploads are used which cannot be deleted via API.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="catbox-userhash">Catbox.moe Userhash <span class="badge-optional">(Optional - anonymous works)</span></label>
+                  <div class="input-with-toggle">
+                    <input type="password" id="catbox-userhash" class="form-input" placeholder="Enter Catbox Userhash">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('catbox-userhash')">Show</button>
+                  </div>
+                  <span class="form-hint">Links video uploads to your <a href="https://catbox.moe" target="_blank" style="color: var(--color-primary); text-decoration: underline;">Catbox Account</a> for file deletion management. If blank, anonymous upload is used.</span>
+                </div>
+
+                <div class="ai-card-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary" id="btn-test-imglink" onclick="testImgLinkConnection()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
+                      <circle cx="9" cy="9" r="2"/>
+                      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+                    </svg>
+                    Test ImgLink
+                  </button>
+                  <button type="button" class="btn btn-secondary" id="btn-test-catbox" onclick="testCatboxConnection()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="6 3 20 12 6 21 6 3"/>
+                    </svg>
+                    Test Catbox
+                  </button>
+                  <span id="test-storage-result" class="test-result-indicator"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Database Configuration Card (Supabase PostgreSQL & pgvector) -->
+            <div class="card ai-card">
+              <div class="ai-card-header">
+                <div class="ai-card-icon" style="background: rgba(16, 185, 129, 0.15); color: #10b981;">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                    <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
+                    <path d="M3 12a9 3 0 0 0 18 0"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Database Configuration (Supabase PostgreSQL)</h3>
+                  <p class="ai-card-desc">Persistent cloud database with pgvector extension to prevent data wipeout on Render restarts.</p>
+                </div>
+              </div>
+
+              <div class="ai-form-body">
+                <div class="form-group">
+                  <label class="form-label" for="database-provider">Database Engine</label>
+                  <select id="database-provider" class="form-select">
+                    <option value="sqlite">Local SQLite (database.sqlite - Ephemeral on Render)</option>
+                    <option value="supabase">Supabase PostgreSQL (Persistent Cloud DB + pgvector)</option>
+                  </select>
+                  <span class="form-hint">Supabase keeps all data, profiles, and media intact across restarts and sleeps.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="supabase-connection-string">Supabase Connection URI (Pooler or Direct) *</label>
+                  <div class="input-with-toggle">
+                    <input type="password" id="supabase-connection-string" class="form-input" placeholder="postgresql://postgres.[ref]:[password]@aws-0-[region].pooler.supabase.com:6543/postgres?sslmode=require">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('supabase-connection-string')">Show</button>
+                  </div>
+                  <span class="form-hint">Obtain from Supabase Dashboard &rarr; Project Settings &rarr; Database &rarr; Connection String (URI).</span>
+                </div>
+
+                <div class="ai-card-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary" id="btn-test-supabase" onclick="testSupabaseConnection()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
+                    </svg>
+                    Test Supabase
+                  </button>
+                  <button type="button" class="btn btn-primary" id="btn-sync-supabase" onclick="syncSupabaseSchema()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                      <path d="M3 3v5h5"/>
+                      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+                      <path d="M16 21h5v-5"/>
+                    </svg>
+                    Run / Sync Schema
+                  </button>
+                  <span id="test-supabase-result" class="test-result-indicator"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Batch Maintenance & Active Alerts -->
+          <div class="ai-maintenance-grid" style="margin-top: 1.5rem;">
+            <div class="card ai-card">
+              <div class="ai-card-header">
+                <div>
+                  <h3>Background Scan Controls</h3>
+                  <p class="ai-card-desc">Trigger on-demand scans across your existing database.</p>
+                </div>
+              </div>
+              <div style="display: flex; gap: 12px; flex-wrap: wrap; padding: 1rem 0;">
+                <button type="button" class="btn btn-secondary" onclick="triggerDuplicateScan()">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  Scan All Profiles for Duplicates
+                </button>
+                <button type="button" class="btn btn-secondary" onclick="triggerConsistencyScan()">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+                  </svg>
+                  Scan Media for Consistency
+                </button>
+              </div>
+            </div>
+
+            <!-- Alerts Stream Card -->
+            <div class="card ai-card">
+              <div class="ai-card-header">
+                <div>
+                  <h3>Recent AI Alerts & Intimations</h3>
+                  <p class="ai-card-desc">Flagged profile duplicates and inconsistent media items.</p>
+                </div>
+              </div>
+              <div id="ai-alerts-container" class="ai-alerts-list">
+                <div class="empty-state" style="padding: 1.5rem;"><p>No active alerts. All profiles and media are consistent.</p></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Facial Alerts View -->
+        <section id="view-alerts" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1 class="view-title">Facial Consistency & Duplicate Alerts</h1>
+              <p class="view-subtitle">Monitor face recognition similarity, duplicate profiles, and media consistency in real-time.</p>
+            </div>
+            <div class="view-header-actions">
+              <button type="button" class="btn btn-secondary" onclick="triggerDuplicateScan()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                Scan Duplicates
+              </button>
+              <button type="button" class="btn btn-secondary" onclick="triggerConsistencyScan()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+                </svg>
+                Scan Consistency
+              </button>
+              <button type="button" class="btn btn-primary" onclick="loadFacialAlerts()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <polyline points="1 20 1 14 7 14"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          <!-- Alert Metric Stats Cards -->
+          <div class="alerts-stats-grid">
+            <div class="stat-card alert-stat-card">
+              <div class="stat-icon alert-icon-total">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                  <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-label">Active Alerts</span>
+                <span class="stat-value" id="alert-stat-total">0</span>
+              </div>
+            </div>
+            <div class="stat-card alert-stat-card">
+              <div class="stat-icon alert-icon-dup">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-label">Duplicate Profiles</span>
+                <span class="stat-value" id="alert-stat-duplicates">0</span>
+              </div>
+            </div>
+            <div class="stat-card alert-stat-card">
+              <div class="stat-icon alert-icon-media">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-label">Media Inconsistencies</span>
+                <span class="stat-value" id="alert-stat-media">0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Alert Filters Bar -->
+          <div class="alerts-filter-bar">
+            <div class="filter-pills" id="alerts-filter-pills">
+              <button type="button" class="filter-pill active" data-filter="all" onclick="filterFacialAlerts('all')">All Alerts (<span id="pill-count-all">0</span>)</button>
+              <button type="button" class="filter-pill" data-filter="duplicate" onclick="filterFacialAlerts('duplicate')">Duplicate Profiles (<span id="pill-count-dup">0</span>)</button>
+              <button type="button" class="filter-pill" data-filter="inconsistency" onclick="filterFacialAlerts('inconsistency')">Media Inconsistencies (<span id="pill-count-media">0</span>)</button>
+            </div>
+          </div>
+
+          <!-- Alerts Feed List -->
+          <div id="facial-alerts-list" class="facial-alerts-list">
+            <div class="loading-state"><div class="spinner"></div><p>Loading facial consistency alerts...</p></div>
+          </div>
+        </section>
+
+        <!-- UI Settings View -->
+        <section id="view-ui-settings" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1 class="view-title">UI &amp; Dashboard Customization</h1>
+              <p class="view-subtitle">Customize the web app logo icon, brand name, profile grid dimensions, pagination, and visual preferences.</p>
+            </div>
+            <div class="view-header-actions">
+              <button type="button" class="btn btn-primary" id="btn-save-ui-settings" onclick="saveUISettings()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                  <polyline points="17 21 17 13 7 13 7 21"/>
+                  <polyline points="7 3 7 8 15 8"/>
+                </svg>
+                Save Settings
+              </button>
+            </div>
+          </div>
+
+          <div class="ui-settings-grid">
+            <!-- Card 1: Branding & Web App Identity -->
+            <div class="card ui-settings-card">
+              <div class="card-header">
+                <div class="card-icon-badge" style="background: rgba(225, 48, 108, 0.15); color: #e1306c;">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                    <circle cx="8.5" cy="8.5" r="1.5"/>
+                    <polyline points="21 15 16 10 5 21"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3 class="card-title">Web App Branding &amp; Icon</h3>
+                  <p class="card-desc">Upload a custom web app logo icon and set the primary application title.</p>
+                </div>
+              </div>
+
+              <div class="card-body">
+                <!-- App Icon Section -->
+                <div class="form-group">
+                  <label class="form-label">Web App Icon (Top-Left Logo)</label>
+                  <div class="app-icon-uploader">
+                    <div class="app-icon-preview-box" id="appIconPreviewBox">
+                      <img id="appIconPreviewImg" src="" alt="App Logo" style="display: none;">
+                      <svg id="appIconDefaultSvg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                        <circle cx="8.5" cy="8.5" r="1.5"/>
+                        <polyline points="21 15 16 10 5 21"/>
+                      </svg>
+                    </div>
+                    <div class="app-icon-controls">
+                      <div class="app-icon-btns">
+                        <label class="btn btn-secondary btn-sm" for="appIconFileInput" style="cursor: pointer;">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                          Upload Custom Icon
+                        </label>
+                        <input type="file" id="appIconFileInput" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display: none;" onchange="handleAppIconSelected(event)">
+                        <button type="button" class="btn btn-ghost btn-sm" id="btnResetAppIcon" onclick="resetAppIcon()">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                          Reset Default
+                        </button>
+                      </div>
+                      <p class="form-hint" style="margin-top: 6px;">Supported: PNG, SVG, JPG, WebP. Recommended square size 64x64 or 128x128px.</p>
+                      <input type="hidden" id="ui-setting-icon-url" value="">
+                    </div>
+                  </div>
+                </div>
+
+                <!-- App Name Section -->
+                <div class="form-group" style="margin-top: 1.25rem;">
+                  <label for="ui-setting-app-name" class="form-label">Application Name</label>
+                  <input type="text" id="ui-setting-app-name" class="form-input" placeholder="e.g. MediaShare" value="MediaShare" oninput="updateLiveBrandingPreview()">
+                  <p class="form-hint">Displayed across the navbar, browser tab titles, and headers.</p>
+                </div>
+
+                <!-- Theme Accent Color -->
+                <div class="form-group" style="margin-top: 1.25rem;">
+                  <label class="form-label">Theme Accent Color</label>
+                  <div class="color-preset-pills">
+                    <button type="button" class="color-swatch-btn active" data-color="#e1306c" style="--c: #e1306c;" onclick="selectAccentColor('#e1306c', this)" title="Instagram Rose"></button>
+                    <button type="button" class="color-swatch-btn" data-color="#3b82f6" style="--c: #3b82f6;" onclick="selectAccentColor('#3b82f6', this)" title="Ocean Blue"></button>
+                    <button type="button" class="color-swatch-btn" data-color="#6366f1" style="--c: #6366f1;" onclick="selectAccentColor('#6366f1', this)" title="Electric Indigo"></button>
+                    <button type="button" class="color-swatch-btn" data-color="#10b981" style="--c: #10b981;" onclick="selectAccentColor('#10b981', this)" title="Emerald"></button>
+                    <button type="button" class="color-swatch-btn" data-color="#f59e0b" style="--c: #f59e0b;" onclick="selectAccentColor('#f59e0b', this)" title="Amber Orange"></button>
+                    <button type="button" class="color-swatch-btn" data-color="#8b5cf6" style="--c: #8b5cf6;" onclick="selectAccentColor('#8b5cf6', this)" title="Purple Violet"></button>
+                    <input type="color" id="ui-setting-accent-color" value="#e1306c" class="color-picker-input" onchange="selectAccentColor(this.value)" title="Custom Color">
+                  </div>
+                </div>
+
+                <!-- Footer Text Section -->
+                <div class="form-group" style="margin-top: 1.25rem;">
+                  <label for="ui-setting-footer-text" class="form-label">Universal Dashboard Footer Text</label>
+                  <input type="text" id="ui-setting-footer-text" class="form-input" placeholder="e.g. © 2026 MediaShare" value="© 2026 MediaShare" oninput="updateLiveBrandingPreview()">
+                  <p class="form-hint">Displayed in the footer across the universal dashboard and profile pages. (Admin URL removed).</p>
+                </div>
+
+                <!-- Live Navbar Simulation -->
+                <div class="live-navbar-preview-card">
+                  <span class="preview-tag">Navbar Live Preview</span>
+                  <div class="navbar-sim-bar">
+                    <div class="navbar-sim-brand">
+                      <div class="navbar-sim-icon" id="simAppIconBox">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                      </div>
+                      <span class="navbar-sim-title" id="simAppNameText">MediaShare</span>
+                    </div>
+                    <div class="navbar-sim-search">Search profiles...</div>
+                    <div class="navbar-sim-user">
+                      <div class="sim-avatar-circle">US</div>
+                    </div>
+                  </div>
+
+                  <span class="preview-tag" style="margin-top: 14px; display: inline-block;">Footer Live Preview</span>
+                  <div style="background: rgba(10, 10, 15, 0.95); border: 1px solid var(--border); border-radius: 6px; padding: 10px; text-align: center; color: var(--text-2, #888); font-size: 0.82rem; margin-top: 6px;" id="simFooterText">
+                    © 2026 MediaShare
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Card 2: Grid Customization & Profiles per Page -->
+            <div class="card ui-settings-card">
+              <div class="card-header">
+                <div class="card-icon-badge" style="background: rgba(59, 130, 246, 0.15); color: #3b82f6;">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="7" height="7"/>
+                    <rect x="14" y="3" width="7" height="7"/>
+                    <rect x="14" y="14" width="7" height="7"/>
+                    <rect x="3" y="14" width="7" height="7"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3 class="card-title">Profile Grid &amp; Layout</h3>
+                  <p class="card-desc">Configure dashboard matrix grid dimensions (e.g. 4x5, 3x4), column counts, and pagination limits.</p>
+                </div>
+              </div>
+
+              <div class="card-body">
+                <!-- Preset Grid Selector -->
+                <div class="form-group">
+                  <label class="form-label">Grid Layout Preset</label>
+                  <div class="grid-preset-selector" id="gridPresetSelector">
+                    <button type="button" class="grid-preset-btn active" data-preset="4x5" data-cols="4" data-limit="20" onclick="applyGridPreset('4x5', 4, 20)">
+                      <strong class="preset-title">4x5 Matrix</strong>
+                      <span class="preset-detail">4 cols &bull; 20 profiles / page</span>
+                    </button>
+                    <button type="button" class="grid-preset-btn" data-preset="3x4" data-cols="3" data-limit="12" onclick="applyGridPreset('3x4', 3, 12)">
+                      <strong class="preset-title">3x4 Matrix</strong>
+                      <span class="preset-detail">3 cols &bull; 12 profiles / page</span>
+                    </button>
+                    <button type="button" class="grid-preset-btn" data-preset="4x4" data-cols="4" data-limit="16" onclick="applyGridPreset('4x4', 4, 16)">
+                      <strong class="preset-title">4x4 Matrix</strong>
+                      <span class="preset-detail">4 cols &bull; 16 profiles / page</span>
+                    </button>
+                    <button type="button" class="grid-preset-btn" data-preset="3x5" data-cols="3" data-limit="15" onclick="applyGridPreset('3x5', 3, 15)">
+                      <strong class="preset-title">3x5 Matrix</strong>
+                      <span class="preset-detail">3 cols &bull; 15 profiles / page</span>
+                    </button>
+                    <button type="button" class="grid-preset-btn" data-preset="5x4" data-cols="5" data-limit="20" onclick="applyGridPreset('5x4', 5, 20)">
+                      <strong class="preset-title">5x4 Matrix</strong>
+                      <span class="preset-detail">5 cols &bull; 20 profiles / page</span>
+                    </button>
+                    <button type="button" class="grid-preset-btn" data-preset="custom" onclick="selectCustomGrid()">
+                      <strong class="preset-title">Custom Grid</strong>
+                      <span class="preset-detail">Choose columns &amp; limits</span>
+                    </button>
+                  </div>
+                  <input type="hidden" id="ui-setting-grid-layout" value="4x5">
+                </div>
+
+                <div class="form-row" style="margin-top: 1.25rem;">
+                  <!-- Columns Dropdown -->
+                  <div class="form-group form-col">
+                    <label for="ui-setting-grid-cols" class="form-label">Grid Columns</label>
+                    <select id="ui-setting-grid-cols" class="form-input form-select" onchange="onCustomGridParamChange()">
+                      <option value="3">3 Columns</option>
+                      <option value="4" selected>4 Columns (Standard)</option>
+                      <option value="5">5 Columns (Wide)</option>
+                      <option value="6">6 Columns (Ultra-Wide)</option>
+                    </select>
+                  </div>
+
+                  <!-- Profiles Per Page -->
+                  <div class="form-group form-col">
+                    <label for="ui-setting-profiles-per-page" class="form-label">Profiles Per Page</label>
+                    <input type="number" id="ui-setting-profiles-per-page" class="form-input" min="6" max="60" step="1" value="20" onchange="onCustomGridParamChange()">
+                    <p class="form-hint">Number of profiles loaded per page.</p>
+                  </div>
+                </div>
+
+                <!-- Aspect Ratio -->
+                <div class="form-group" style="margin-top: 1.25rem;">
+                  <label for="ui-setting-card-aspect" class="form-label">Profile Card Image Ratio</label>
+                  <select id="ui-setting-card-aspect" class="form-input form-select">
+                    <option value="portrait" selected>Portrait (4:5 / 3:4 — Instagram Style)</option>
+                    <option value="square">Square (1:1)</option>
+                    <option value="tall">Tall (9:16)</option>
+                  </select>
+                </div>
+
+                <!-- Pagination & Display Toggles -->
+                <div class="form-group" style="margin-top: 1.5rem; border-top: 1px solid var(--border); padding-top: 1.25rem;">
+                  <label class="form-label" style="margin-bottom: 0.75rem;">Dashboard Content &amp; Pagination</label>
+                  <div class="toggle-control-list">
+                    <label class="toggle-control-row">
+                      <div class="toggle-info">
+                        <span class="toggle-title">Enable Pagination for All Profiles Tab</span>
+                        <span class="toggle-desc">Paginates the profile grid to avoid bulky pages, loading one page at a time with Prev / Next controls.</span>
+                      </div>
+                      <input type="checkbox" id="ui-setting-enable-pagination" class="toggle-checkbox" checked>
+                    </label>
+
+                    <label class="toggle-control-row">
+                      <div class="toggle-info">
+                        <span class="toggle-title">Show Hot Trending 24h Fire Banner</span>
+                        <span class="toggle-desc">Displays top trending carousel banner on the main universal page.</span>
+                      </div>
+                      <input type="checkbox" id="ui-setting-show-trending" class="toggle-checkbox" checked>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Subject Modal -->
+    <div id="subject-modal" class="modal-overlay">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 id="subject-modal-title">Add New Subject</h2>
+          <button class="btn btn-ghost btn-icon modal-close" data-close="subject-modal">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+        
+        <form id="subject-form" class="modal-form">
+          <input type="hidden" id="subject-id">
+          
+          <div class="form-group">
+            <label for="subject-name" class="form-label">Name *</label>
+            <input type="text" id="subject-name" name="name" class="form-input" placeholder="Subject name" required>
+          </div>
+          
+          <div class="form-group">
+            <label for="subject-bio" class="form-label">Bio</label>
+            <textarea id="subject-bio" name="bio" class="form-input form-textarea" placeholder="Short description..." rows="3"></textarea>
+          </div>
+          
+          <div class="form-group">
+            <label for="subject-avatar" class="form-label">Avatar URL</label>
+            <input type="url" id="subject-avatar" name="avatar_url" class="form-input" placeholder="https://example.com/avatar.jpg">
+          </div>
+          
+          <div class="form-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="subject-featured" name="is_featured">
+              <span class="checkbox-text">Featured</span>
+            </label>
+            
+            <label class="checkbox-label" id="active-checkbox-wrapper" style="display: none;">
+              <input type="checkbox" id="subject-active" name="is_active">
+              <span class="checkbox-text">Active</span>
+            </label>
+          </div>
+          
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" data-close="subject-modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="subject-submit-btn">Create Subject</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Delete Confirmation Modal -->
+    <div id="delete-modal" class="modal-overlay">
+      <div class="modal-content modal-delete">
+        <div class="modal-icon">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="15" y1="9" x2="9" y2="15"/>
+            <line x1="9" y1="9" x2="15" y2="15"/>
+          </svg>
+        </div>
+        <h2>Delete Subject</h2>
+        <p>Are you sure you want to delete this subject? This action cannot be undone and will remove all associated media.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close="delete-modal">Cancel</button>
+          <button type="button" class="btn btn-danger" id="confirm-delete-btn">Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- User Detail Modal -->
+  <div id="user-detail-modal" class="modal-overlay">
+    <div class="modal-content modal-user-detail">
+      <div class="modal-header">
+        <h2 id="user-detail-title">User Details</h2>
+        <button type="button" class="btn btn-ghost btn-icon modal-close" data-close="user-detail-modal" onclick="closeModal('user-detail-modal')" aria-label="Close modal">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      
+      <div class="modal-body">
+        <!-- User Tabs -->
+        <div class="user-tabs">
+          <button type="button" class="user-tab active" data-tab="profile">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+              <circle cx="12" cy="7" r="4"/>
+            </svg>
+            <span>Profile</span>
+          </button>
+          <button type="button" class="user-tab" data-tab="activity">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"/>
+              <polyline points="12 6 12 12 16 14"/>
+            </svg>
+            <span>Activity</span>
+          </button>
+          <button type="button" class="user-tab" data-tab="media">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <polyline points="21 15 16 10 5 21"/>
+            </svg>
+            <span>Media</span>
+          </button>
+          <button type="button" class="user-tab" data-tab="subjects">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+            </svg>
+            <span>Subjects</span>
+          </button>
+          <button type="button" class="user-tab" data-tab="messages">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+            <span>Messages</span>
+          </button>
+        </div>
+        
+        <!-- Profile Tab -->
+        <div id="user-tab-profile" class="user-tab-content active">
+          <div class="user-profile-header">
+            <div class="user-detail-avatar-container">
+              <img id="user-detail-avatar" src="" alt="Avatar" class="user-detail-avatar" style="display:none;">
+              <div id="user-detail-avatar-fallback" class="user-detail-avatar-fallback">U</div>
+            </div>
+            <div class="user-profile-info">
+              <h3 id="user-detail-username"></h3>
+              <p id="user-detail-email" class="user-detail-email"></p>
+              <div class="user-detail-badges">
+                <span id="user-detail-role" class="badge"></span>
+                <span id="user-detail-status" class="badge"></span>
+              </div>
+            </div>
+          </div>
+          
+          <div class="user-profile-details">
+            <div class="detail-card">
+              <span class="detail-label">Joined</span>
+              <span id="user-detail-joined" class="detail-value">-</span>
+            </div>
+            <div class="detail-card">
+              <span class="detail-label">Last Login</span>
+              <span id="user-detail-last-login" class="detail-value">-</span>
+            </div>
+            <div class="detail-card">
+              <span class="detail-label">Total Media</span>
+              <span id="user-detail-media-count" class="detail-value">0</span>
+            </div>
+            <div class="detail-card">
+              <span class="detail-label">Total Subjects</span>
+              <span id="user-detail-subjects-count" class="detail-value">0</span>
+            </div>
+          </div>
+        </div>
+        
+        <!-- Activity Tab -->
+        <div id="user-tab-activity" class="user-tab-content">
+          <div id="user-activity-list" class="user-activity-list">
+            <div class="empty-state">
+              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/>
+                <polyline points="12 6 12 12 16 14"/>
+              </svg>
+              <h3>Activity Log</h3>
+              <p>User activity will appear here</p>
+            </div>
+          </div>
+        </div>
+        
+        <!-- Media Tab -->
+        <div id="user-tab-media" class="user-tab-content">
+          <div id="user-media-grid" class="user-media-grid">
+            <!-- Media items will be loaded here -->
+          </div>
+          <div id="user-media-pagination" class="pagination"></div>
+        </div>
+        
+        <!-- Subjects Tab -->
+        <div id="user-tab-subjects" class="user-tab-content">
+          <div id="user-subjects-list" class="user-subjects-list">
+            <!-- Subjects will be loaded here -->
+          </div>
+        </div>
+
+        <!-- Messages Tab -->
+        <div id="user-tab-messages" class="user-tab-content">
+          <div class="user-compose-box">
+            <div class="user-compose-header">
+              <div class="user-compose-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                </svg>
+              </div>
+              <div>
+                <h4 class="user-compose-title">Send Notification to User</h4>
+                <p class="user-compose-sub">A one-way push message that will appear in the user's dashboard notification bell.</p>
+              </div>
+            </div>
+            
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label for="user-msg-title" class="form-label">Subject / Title</label>
+              <input type="text" id="user-msg-title" class="form-input" placeholder="e.g. Account Notice / Profile Verification">
+            </div>
+
+            <div class="form-group" style="margin-bottom: 14px;">
+              <label for="user-msg-content" class="form-label">Message Body *</label>
+              <textarea id="user-msg-content" class="form-textarea" rows="3" placeholder="Write your message here..."></textarea>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end;">
+              <button type="button" class="btn btn-primary" id="user-msg-send-btn" onclick="sendUserMessage()">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="22" y1="2" x2="11" y2="13"/>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                </svg>
+                Send Notification
+              </button>
+            </div>
+          </div>
+
+          <div class="user-messages-history-header">
+            <h4>Sent Messages History</h4>
+            <span id="user-messages-count" class="badge">0 messages</span>
+          </div>
+
+          <div id="user-messages-list" class="user-messages-list">
+            <div class="loading-state"><div class="spinner"></div><p>Loading sent messages...</p></div>
+          </div>
+        </div>
+      </div>
+      
+      <div class="modal-footer user-modal-footer">
+        <div class="user-actions">
+          <button type="button" class="btn btn-secondary user-act-btn" id="user-action-role">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+              <circle cx="8.5" cy="7" r="4"/>
+              <line x1="20" y1="8" x2="20" y2="14"/>
+              <line x1="23" y1="11" x2="17" y2="11"/>
+            </svg>
+            <span id="user-action-role-text">Make Admin</span>
+          </button>
+          <button type="button" class="btn btn-secondary user-act-btn" id="user-action-ban">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>
+            </svg>
+            <span id="user-action-ban-text">Ban User</span>
+          </button>
+          <button type="button" class="btn btn-secondary user-act-btn" id="user-action-message" onclick="switchUserTab('messages')" title="Send message to this user">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+            <span>Message</span>
+          </button>
+          <button type="button" class="btn btn-secondary user-act-btn" id="user-action-impersonate" title="Login as this user">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+              <polyline points="10,17 15,12 10,7"/>
+              <line x1="15" y1="12" x2="3" y2="12"/>
+            </svg>
+            <span>Impersonate</span>
+          </button>
+          <button type="button" class="btn btn-danger user-act-btn" id="user-action-delete">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+            </svg>
+            <span>Delete User</span>
+          </button>
+        </div>
+        <button type="button" class="btn btn-secondary modal-close-btn" data-close="user-detail-modal" onclick="closeModal('user-detail-modal')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/admin/admin.js?v=2.3"></script>
+</body>
+</html>

@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>User Dashboard — MediaShare</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/dashboard.css">
+</head>
+<body class="dashboard-page">
+  <!-- Navigation Bar -->
+  <header class="dash-navbar">
+    <div class="dash-nav-container">
+      <a href="/" class="dash-brand">
+        <span class="dash-brand-icon"><i class="fas fa-play"></i></span>
+        <span>MediaShare</span>
+      </a>
+
+      <div class="dash-nav-links">
+        <!-- Admin Notification Bell with Badge Counter -->
+        <div class="dash-notification-wrapper" id="dashNotificationWrapper">
+          <button type="button" class="dash-notification-btn" id="dashNotificationBtn" title="Notifications" aria-label="Notifications">
+            <i class="fas fa-bell"></i>
+            <span class="dash-notification-badge" id="dashNotificationBadge" style="display: none;">0</span>
+          </button>
+          
+          <div class="dash-notification-dropdown" id="dashNotificationDropdown" style="display: none;">
+            <div class="dash-notification-dropdown-header">
+              <div class="dash-notif-title-wrap">
+                <i class="fas fa-bell" style="color: #3b82f6;"></i>
+                <span class="dash-notif-heading">Admin Notifications</span>
+              </div>
+              <div class="dash-notif-header-actions">
+                <button type="button" class="dash-notif-clear-read" id="dashNotifClearReadBtn" title="Clear all read notifications">Clear read</button>
+                <button type="button" class="dash-notif-mark-read-all" id="dashNotifMarkAllBtn" title="Mark all as read">Mark all read</button>
+              </div>
+            </div>
+            <div class="dash-notification-list" id="dashNotificationList">
+              <div class="dash-notif-empty"><i class="fas fa-bell-slash"></i><p>No notifications yet</p></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- User Avatar & Dropdown Menu -->
+        <div class="dash-user-menu-wrapper" id="dashUserMenuWrapper">
+          <button type="button" class="dash-user-avatar-trigger" id="dashUserAvatarBtn" title="Account Menu" aria-label="Account Menu">
+            <img src="/uploads/avatars/default.svg" alt="User avatar" class="dash-user-avatar-mini" id="navUserAvatar">
+          </button>
+          
+          <div class="dash-user-dropdown" id="dashUserDropdown" style="display: none;">
+            <div class="dash-user-dropdown-header">
+              <span class="dash-dropdown-greeting-label">Hi..</span>
+              <strong class="dash-dropdown-greeting-name" id="navUsername">User</strong>
+            </div>
+            <div class="dash-dropdown-divider"></div>
+            <div class="dash-dropdown-menu">
+              <a href="/" class="dash-dropdown-item"><i class="fas fa-home"></i> Home Feed</a>
+              <a href="/profile" class="dash-dropdown-item"><i class="fas fa-user"></i> My Profile</a>
+              <a href="/admin/" class="dash-dropdown-item admin-only" id="dashNavAdminLink" style="display: none;"><i class="fas fa-shield-alt"></i> Admin Dashboard</a>
+              <div class="dash-dropdown-divider"></div>
+              <button type="button" class="dash-dropdown-item dash-dropdown-logout" id="logoutBtn">
+                <i class="fas fa-sign-out-alt"></i> Logout
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="dash-wrapper">
+    <!-- User Welcome Card -->
+    <section class="dash-welcome-card" id="userWelcomeCard">
+      <div class="dash-welcome-left">
+        <img src="/uploads/avatars/default.svg" alt="" class="dash-welcome-avatar" id="welcomeAvatar">
+        <div>
+          <h1 class="dash-welcome-title">
+            <span id="welcomeDisplayName">Welcome</span>
+            <span style="font-size: 0.85rem; font-weight: normal; color: var(--dash-text-muted);" id="welcomeUsername">@user</span>
+          </h1>
+          <p class="dash-welcome-sub" id="welcomeBio">Share and discover extraordinary photos and videos.</p>
+        </div>
+      </div>
+      <div class="dash-quick-stats">
+        <div class="dash-stat-item">
+          <span class="dash-stat-num" id="statMyProfiles">0</span>
+          <span class="dash-stat-lbl">My Profiles</span>
+        </div>
+        <div class="dash-stat-item">
+          <span class="dash-stat-num" id="statMyMedia">0</span>
+          <span class="dash-stat-lbl">Shared Media</span>
+        </div>
+        <div class="dash-stat-item">
+          <span class="dash-stat-num" id="statFollowing">0</span>
+          <span class="dash-stat-lbl">Following</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Three Dashboard Tabs Switcher -->
+    <nav class="dash-tabs-bar" role="tablist" aria-label="Dashboard Navigation">
+      <!-- Tab 1: Building button for universal dashboard -->
+      <button class="dash-tab-btn active" id="tabUniversalBtn" data-target="panelUniversal" role="tab" aria-selected="true">
+        <i class="fas fa-building tab-icon"></i>
+        <span class="tab-title">Universal Dashboard</span>
+        <span class="tab-desc">Browse all public community profiles</span>
+      </button>
+
+      <!-- Tab 2: Home button for followed profiles + recommendations -->
+      <button class="dash-tab-btn" id="tabHomeBtn" data-target="panelHome" role="tab" aria-selected="false">
+        <i class="fas fa-home tab-icon"></i>
+        <span class="tab-title">Home Feed</span>
+        <span class="tab-desc">Followed profiles feed &amp; suggestions</span>
+      </button>
+
+      <!-- Tab 3: User page settings & profile management -->
+      <button class="dash-tab-btn" id="tabSettingsBtn" data-target="panelSettings" role="tab" aria-selected="false">
+        <i class="fas fa-user-cog tab-icon"></i>
+        <span class="tab-title">User Page Settings</span>
+        <span class="tab-desc">Manage picture &amp; share media profiles</span>
+      </button>
+    </nav>
+
+    <!-- ========================================================
+         TAB PANEL 1: UNIVERSAL DASHBOARD
+         ======================================================== -->
+    <section class="dash-panel active" id="panelUniversal" role="tabpanel">
+      <!-- Universal Controls Bar: Subtabs & Search Box -->
+      <div class="universal-subtabs-bar">
+        <div class="universal-subtabs">
+          <button type="button" class="subtab-btn active" data-subtab="trending" id="dashTabTrendingProfiles">
+            <i class="fas fa-fire"></i> Trending Profiles
+          </button>
+          <button type="button" class="subtab-btn" data-subtab="all" id="dashTabAllProfiles">
+            <i class="fas fa-globe"></i> All Profiles
+          </button>
+        </div>
+
+        <div class="universal-search-box">
+          <i class="fas fa-search"></i>
+          <input type="text" id="universalSearchInput" placeholder="Search community profiles...">
+        </div>
+      </div>
+
+      <!-- Subbar for Trending Profiles: Popularity Sort Pills -->
+      <div class="universal-subbar" id="universalTrendingSubbar">
+        <div class="filter-pills-row">
+          <span class="filter-label"><i class="fas fa-sliders-h"></i> Sort by:</span>
+          <button type="button" class="filter-pill active" data-sort="trending">
+            <i class="fas fa-fire"></i> Trending Hot
+          </button>
+          <button type="button" class="filter-pill" data-sort="most_followed">
+            <i class="fas fa-star"></i> Most Followed
+          </button>
+          <button type="button" class="filter-pill" data-sort="most_liked">
+            <i class="fas fa-heart"></i> Most Liked
+          </button>
+          <button type="button" class="filter-pill" data-sort="new">
+            <i class="fas fa-sparkles"></i> Newest
+          </button>
+        </div>
+      </div>
+
+      <!-- Subbar for All Profiles: Country dropdown, Age group pills, Sort dropdown -->
+      <div class="universal-subbar hidden" id="universalAllSubbar">
+        <div class="all-filters-row">
+          <div class="filter-item-group">
+            <label for="dashCountrySelect"><i class="fas fa-map-marker-alt"></i> Country:</label>
+            <div class="select-wrapper">
+              <select id="dashCountrySelect" class="filter-select">
+                <option value="">All Countries</option>
+              </select>
+              <i class="fas fa-chevron-down select-arrow"></i>
+            </div>
+          </div>
+
+          <div class="filter-item-group">
+            <label><i class="fas fa-user-clock"></i> Age:</label>
+            <div class="age-pills-row">
+              <button type="button" class="age-pill active" data-age="">All Ages</button>
+              <button type="button" class="age-pill" data-age="18-27">18-27</button>
+              <button type="button" class="age-pill" data-age="28-35">28-35</button>
+              <button type="button" class="age-pill" data-age="36-45">36-45</button>
+              <button type="button" class="age-pill" data-age="46+">46+</button>
+            </div>
+          </div>
+
+          <div class="filter-item-group">
+            <label for="dashSortSelect"><i class="fas fa-sort-amount-down"></i> Sort:</label>
+            <div class="select-wrapper">
+              <select id="dashSortSelect" class="filter-select">
+                <option value="trending">🔥 Trending Hot</option>
+                <option value="most_followed">⭐ Most Followed</option>
+                <option value="most_liked">❤️ Most Liked</option>
+                <option value="new">✨ Newest</option>
+                <option value="alpha_asc">🔤 A to Z</option>
+                <option value="alpha_desc">🔤 Z to A</option>
+              </select>
+              <i class="fas fa-chevron-down select-arrow"></i>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Universal Profiles Grid -->
+      <div class="universal-grid" id="universalGrid">
+        <div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: var(--dash-text-muted);">
+          <i class="fas fa-spinner fa-spin fa-2x"></i>
+          <p style="margin-top: 10px;">Loading universal profiles...</p>
+        </div>
+      </div>
+
+      <!-- Universal Profiles Pagination Bar -->
+      <div class="universal-pagination-bar" id="universalPagination" style="display: none;"></div>
+    </section>
+
+    <!-- ========================================================
+         TAB PANEL 2: HOME (FOLLOWED PROFILES & FEED + RIGHT PANEL)
+         ======================================================== -->
+    <section class="dash-panel" id="panelHome" role="tabpanel">
+      <div class="home-layout">
+        <!-- Main Center: Followed Profiles Feed -->
+        <div class="home-main-col">
+          <!-- Followed Profiles Stories Ribbon -->
+          <div class="followed-ribbon" id="followedRibbon" style="display: none;">
+            <span class="followed-ribbon-title"><i class="fas fa-heart" style="color: #ec4899;"></i> Followed</span>
+            <div id="followedAvatarsTrack" style="display: flex; gap: 14px;"></div>
+          </div>
+
+          <!-- Feed Posts Stream -->
+          <div class="feed-stream" id="feedStream">
+            <div style="text-align: center; padding: 40px; color: var(--dash-text-muted);">
+              <i class="fas fa-spinner fa-spin fa-2x"></i>
+              <p style="margin-top: 10px;">Loading your followed feed...</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Panel: Random Follow Recommendations -->
+        <aside class="recommendations-panel">
+          <div class="rec-header">
+            <div class="rec-title-wrap">
+              <h3 class="rec-title"><i class="fas fa-wand-magic-sparkles" style="color:#60a5fa;"></i> Suggested for You</h3>
+              <span class="rec-sub">Random profile recommendations</span>
+            </div>
+            <button class="rec-refresh-btn" id="refreshRecsBtn" title="Get new random suggestions">
+              <i class="fas fa-sync-alt"></i>
+            </button>
+          </div>
+
+          <div class="rec-list" id="recommendationsList">
+            <div style="text-align: center; padding: 20px; color: var(--dash-text-faint);">
+              <i class="fas fa-spinner fa-spin"></i> Loading suggestions...
+            </div>
+          </div>
+
+          <div class="rec-panel-footer">
+            <a href="#" class="rec-explore-link" id="exploreMoreRecsLink">
+              Explore all in Universal Dashboard <i class="fas fa-arrow-right"></i>
+            </a>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ========================================================
+         TAB PANEL 3: USER PAGE SETTINGS & PROFILES MANAGEMENT
+         ======================================================== -->
+    <section class="dash-panel" id="panelSettings" role="tabpanel">
+      <div class="settings-grid">
+        <!-- Left Column: User Picture & Profile Settings -->
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <h2 class="settings-card-title"><i class="fas fa-id-card" style="color: #60a5fa;"></i> My User Picture &amp; Details</h2>
+            <p class="settings-card-sub">Manage your avatar and personal identity</p>
+          </div>
+
+          <!-- User Picture Zone -->
+          <div class="avatar-manage-zone">
+            <div class="avatar-preview-lg-wrap">
+              <img src="/uploads/avatars/default.svg" alt="User avatar" class="avatar-preview-lg" id="settingsAvatarPreview">
+              <label for="avatarFileInput" class="avatar-badge-edit" title="Choose new picture">
+                <i class="fas fa-camera"></i>
+              </label>
+              <input type="file" id="avatarFileInput" accept="image/*" style="display: none;">
+            </div>
+            <div class="avatar-actions-row">
+              <button type="button" class="btn-upload-avatar" id="triggerAvatarUploadBtn">
+                <i class="fas fa-upload"></i> Upload Picture
+              </button>
+              <button type="button" class="btn-remove-avatar" id="removeAvatarBtn" title="Reset to initials">
+                Remove
+              </button>
+            </div>
+          </div>
+
+          <!-- User Info Form -->
+          <form id="userSettingsForm">
+            <div class="dash-form-group">
+              <label class="dash-form-label">Username</label>
+              <input type="text" class="dash-form-input" id="settingsUsername" readonly>
+              <span class="dash-form-hint">Username cannot be changed.</span>
+            </div>
+
+            <div class="dash-form-group">
+              <label class="dash-form-label">Email</label>
+              <input type="email" class="dash-form-input" id="settingsEmail" readonly>
+            </div>
+
+            <div class="dash-form-group">
+              <label class="dash-form-label" for="settingsDisplayName">Display Name</label>
+              <input type="text" class="dash-form-input" id="settingsDisplayName" maxlength="100" placeholder="e.g. Alex Photographer">
+            </div>
+
+            <div class="dash-form-group">
+              <label class="dash-form-label" for="settingsBio">Bio</label>
+              <textarea class="dash-form-textarea" id="settingsBio" maxlength="500" placeholder="Tell us about yourself..."></textarea>
+              <span class="dash-form-hint"><span id="bioCharCount">0</span>/500 characters</span>
+            </div>
+
+            <button type="submit" class="btn-save-settings" id="saveUserSettingsBtn">
+              <i class="fas fa-check"></i> Save Profile Details
+            </button>
+          </form>
+        </div>
+
+        <!-- Right Column: Create & Manage Media Sharing Profiles -->
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <h2 class="settings-card-title"><i class="fas fa-layer-group" style="color: #c084fc;"></i> Share Media Profiles</h2>
+            <p class="settings-card-sub">Create and manage your own profiles for sharing media with the community</p>
+          </div>
+
+          <!-- Creation Banner -->
+          <div class="profiles-banner">
+            <div class="profiles-banner-text">
+              <h3><i class="fas fa-globe" style="color: #38bdf8;"></i> Publish to Universal Dashboard</h3>
+              <p>Just like admin profiles, every profile you create here will be published to the Universal Dashboard for all other users to discover, follow, like, and comment on your media!</p>
+            </div>
+            <button type="button" class="btn-create-profile" id="openCreateProfileModalBtn">
+              <i class="fas fa-plus-circle"></i> Create New Profile
+            </button>
+          </div>
+
+          <!-- My Profiles List -->
+          <div class="my-profiles-list" id="myProfilesList">
+            <div style="text-align: center; padding: 30px; color: var(--dash-text-faint);">
+              <i class="fas fa-spinner fa-spin"></i> Loading your profiles...
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dashboard Footer -->
+    <footer class="dash-footer">
+      <p id="dash-footer-text">© 2026 MediaShare</p>
+    </footer>
+  </main>
+
+  <!-- ========================================================
+       MODAL 1: CREATE NEW PROFILE
+       ======================================================== -->
+  <div class="dash-modal-backdrop" id="modalCreateProfile">
+    <div class="dash-modal-box">
+      <div class="dash-modal-header">
+        <h3 class="dash-modal-title"><i class="fas fa-plus-circle" style="color: #3b82f6;"></i> Create New Media Profile</h3>
+        <button type="button" class="dash-modal-close" id="closeCreateProfileModal"><i class="fas fa-times"></i></button>
+      </div>
+      <form id="createProfileForm">
+        <div class="dash-modal-body">
+          <div class="dash-form-group">
+            <label class="dash-form-label" for="newProfileName">Profile Name *</label>
+            <input type="text" class="dash-form-input" id="newProfileName" required maxlength="100" placeholder="e.g. Neon Tokyo Vibes, Wildlife Wonders...">
+          </div>
+
+          <div class="dash-form-group">
+            <label class="dash-form-label" for="newProfileBio">Bio / Description</label>
+            <textarea class="dash-form-textarea" id="newProfileBio" maxlength="500" placeholder="Describe the media you'll be sharing on this profile..."></textarea>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+            <div class="dash-form-group">
+              <label class="dash-form-label" for="newProfileCountry">Country (Optional)</label>
+              <input type="text" class="dash-form-input" id="newProfileCountry" maxlength="100" placeholder="e.g. Japan, Canada">
+            </div>
+            <div class="dash-form-group">
+              <label class="dash-form-label" for="newProfileAge">Age (Optional)</label>
+              <input type="number" class="dash-form-input" id="newProfileAge" min="1" max="120" placeholder="e.g. 25">
+            </div>
+          </div>
+
+          <div class="dash-form-group">
+            <label class="dash-form-label" for="newProfileAvatarFile">Profile Picture (Avatar)</label>
+            <input type="file" class="dash-form-input" id="newProfileAvatarFile" accept="image/*">
+            <span class="dash-form-hint">Upload an image for this profile (JPG, PNG, WebP).</span>
+          </div>
+        </div>
+        <div class="dash-modal-footer">
+          <button type="button" class="btn-edit-profile" id="cancelCreateProfileBtn">Cancel</button>
+          <button type="submit" class="btn-create-profile" id="submitCreateProfileBtn">
+            <i class="fas fa-check"></i> Create &amp; Publish to Universal
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL 2: EDIT EXISTING PROFILE
+       ======================================================== -->
+  <div class="dash-modal-backdrop" id="modalEditProfile">
+    <div class="dash-modal-box">
+      <div class="dash-modal-header">
+        <h3 class="dash-modal-title"><i class="fas fa-edit" style="color: #60a5fa;"></i> Edit Profile</h3>
+        <button type="button" class="dash-modal-close" id="closeEditProfileModal"><i class="fas fa-times"></i></button>
+      </div>
+      <form id="editProfileForm">
+        <input type="hidden" id="editProfileId">
+        <div class="dash-modal-body">
+          <div class="dash-form-group">
+            <label class="dash-form-label" for="editProfileName">Profile Name</label>
+            <input type="text" class="dash-form-input" id="editProfileName" required maxlength="100">
+          </div>
+
+          <div class="dash-form-group">
+            <label class="dash-form-label" for="editProfileBio">Bio</label>
+            <textarea class="dash-form-textarea" id="editProfileBio" maxlength="500"></textarea>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+            <div class="dash-form-group">
+              <label class="dash-form-label" for="editProfileCountry">Country</label>
+              <input type="text" class="dash-form-input" id="editProfileCountry" maxlength="100">
+            </div>
+            <div class="dash-form-group">
+              <label class="dash-form-label" for="editProfileAge">Age</label>
+              <input type="number" class="dash-form-input" id="editProfileAge" min="1" max="120">
+            </div>
+          </div>
+
+          <div class="dash-form-group">
+            <label class="dash-form-label" for="editProfileAvatarFile">Update Profile Picture</label>
+            <input type="file" class="dash-form-input" id="editProfileAvatarFile" accept="image/*">
+          </div>
+        </div>
+        <div class="dash-modal-footer">
+          <button type="button" class="btn-edit-profile" id="cancelEditProfileBtn">Cancel</button>
+          <button type="submit" class="btn-create-profile" id="submitEditProfileBtn">
+            <i class="fas fa-save"></i> Save Changes
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL 3: MEDIA STUDIO (UPLOAD & MANAGE MEDIA FOR A PROFILE)
+       ======================================================== -->
+  <div class="dash-modal-backdrop" id="modalMediaStudio">
+    <div class="dash-modal-box large">
+      <div class="dash-modal-header">
+        <h3 class="dash-modal-title" id="studioModalTitle"><i class="fas fa-photo-video" style="color: #ec4899;"></i> Media Studio</h3>
+        <button type="button" class="dash-modal-close" id="closeMediaStudioModal"><i class="fas fa-times"></i></button>
+      </div>
+      <div class="dash-modal-body">
+        <input type="hidden" id="studioSubjectId">
+
+        <!-- Upload Dropzone -->
+        <div class="media-dropzone" id="mediaDropzone">
+          <i class="fas fa-cloud-arrow-up dropzone-icon"></i>
+          <h4 class="dropzone-text">Drop photos or videos here, or click to browse</h4>
+          <p class="dropzone-sub">Supports JPG, PNG, GIF, WebP, MP4, WebM (up to 100MB)</p>
+          <input type="file" id="mediaFileInput" multiple accept="image/*,video/*" style="display: none;">
+        </div>
+
+        <!-- Optional Caption for Upload -->
+        <div class="dash-form-group" style="margin-bottom: 20px;">
+          <label class="dash-form-label" for="studioMediaCaption">Caption for uploaded media (optional)</label>
+          <input type="text" class="dash-form-input" id="studioMediaCaption" placeholder="Write a caption to describe these items...">
+        </div>
+
+        <div id="uploadProgressContainer" style="display: none; margin-bottom: 16px;">
+          <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 6px;">
+            <span>Uploading media...</span>
+            <span id="uploadProgressPercent">Processing...</span>
+          </div>
+          <div style="height: 6px; background: var(--dash-border); border-radius: 3px; overflow: hidden;">
+            <div id="uploadProgressBar" style="width: 100%; height: 100%; background: #3b82f6; animation: pulse 1s infinite;"></div>
+          </div>
+        </div>
+
+        <!-- Existing Media in Profile -->
+        <h4 style="font-size: 1.05rem; font-weight: 700; margin: 24px 0 12px; display: flex; align-items: center; justify-content: space-between;">
+          <span>Media in this Profile (<span id="studioMediaCount">0</span>)</span>
+        </h4>
+        <div class="studio-media-grid" id="studioMediaGrid">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Share Modal -->
+  <div class="share-modal-overlay hidden" id="share-modal-overlay">
+    <div class="share-modal">
+      <div class="share-modal-header">
+        <h3 id="shareModalTitle">Share Post</h3>
+        <button class="share-close-btn" id="share-close-btn">&times;</button>
+      </div>
+      <div class="share-options">
+        <a href="#" class="share-option" id="share-whatsapp" target="_blank" rel="noopener">
+          <i class="fab fa-whatsapp" style="color: #25D366;"></i>
+          <span>WhatsApp</span>
+        </a>
+        <a href="#" class="share-option" id="share-twitter" target="_blank" rel="noopener" title="Share on X (Twitter)">
+          <svg class="share-icon-x" width="22" height="22" viewBox="0 0 24 24" fill="#ffffff" aria-hidden="true" style="display: block; margin: 1px 0;">
+            <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
+          </svg>
+          <span>X (Twitter)</span>
+        </a>
+        <a href="#" class="share-option" id="share-telegram" target="_blank" rel="noopener">
+          <i class="fab fa-telegram-plane" style="color: #0088cc;"></i>
+          <span>Telegram</span>
+        </a>
+        <a href="#" class="share-option" id="share-facebook" target="_blank" rel="noopener">
+          <i class="fab fa-facebook-f" style="color: #1877f2;"></i>
+          <span>Facebook</span>
+        </a>
+      </div>
+      <div class="share-copy-box">
+        <input type="text" id="share-url-input" readonly>
+        <button class="btn btn-primary" id="share-copy-btn">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container (Top-Right Fixed) -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Scripts -->
+  <script src="/js/auth.js"></script>
+  <script src="/js/toast.js"></script>
+  <script src="/js/dashboard.js"></script>
+</body>
+</html>

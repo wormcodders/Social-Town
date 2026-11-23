@@ -1,0 +1,1829 @@
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { z } = require('zod');
+const config = require('../config');
+const { db, dbRun, dbGet, dbAll } = require('../db');
+const { userAuth, optionalAuth, getUserById } = require('../middleware/userAuth');
+const asyncHandler = require('../middleware/errors').asyncHandler;
+const aiService = require('../utils/aiService');
+const aiWorker = require('../utils/aiBackgroundWorker');
+const cloudStorage = require('../utils/cloudStorage');
+const {
+  registerSchema,
+  loginSchema,
+  passwordChangeSchema,
+  updateProfileSchema,
+  createSubjectSchema: createUserSubjectSchema,
+  updateSubjectSchema: updateUserSubjectSchema,
+  commentSchema,
+  mediaCaptionSchema,
+  normalizeEmail,
+  sanitizeText,
+  generateSafeBaseSlug,
+  isSafeUrl,
+} = require('../utils/security');
+
+const router = express.Router();
+
+// POST /api/user/register
+router.post('/register', asyncHandler(async (req, res) => {
+  const validation = registerSchema.safeParse(req.body);
+  if (!validation.success) {
+    return res.status(400).json({ error: 'Validation failed', details: validation.error.errors });
+  }
+
+  const { username, email, password } = validation.data;
+  const normalizedEmail = normalizeEmail(email);
+  const trimmedUsername = username.trim();
+
+  // Check if user already exists (case-insensitive)
+  const existingUser = await dbGet(
+    'SELECT id FROM users WHERE LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?)',
+    [normalizedEmail, trimmedUsername]
+  );
+
+  if (existingUser) {
+    return res.status(409).json({ error: 'User with this email or username already exists' });
+  }
+
+  // Hash password
+  const password_hash = await bcrypt.hash(password, 12);
+
+  // Create user
+  const result = await dbRun(
+    `INSERT INTO users (username, email, password_hash, created_at)
+     VALUES (?, ?, ?, datetime('now'))`,
+    [trimmedUsername, normalizedEmail, password_hash]
+  );
+
+  const userId = result.lastID;
+
+  // Generate JWT
+  const token = jwt.sign(
+    { id: userId, username: trimmedUsername, email: normalizedEmail },
+    config.JWT_SECRET,
+    { expiresIn: config.JWT_EXPIRES_IN }
+  );
+
+  // Set cookie
+  res.cookie('user_token', token, {
+    httpOnly: true,
+    secure: config.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+  });
+
+  res.status(201).json({
+    user: {
+      id: userId,
+      username: trimmedUsername,
+      email: normalizedEmail,
+    },
+    token,
+  });
+}));
+
+// POST /api/user/login
+router.post('/login', asyncHandler(async (req, res) => {
+  const validation = loginSchema.safeParse(req.body);
+  if (!validation.success) {
+    return res.status(400).json({ error: 'Validation failed', details: validation.error.errors });
+  }
+
+  const { email, password } = validation.data;
+  const normalizedEmail = normalizeEmail(email);
+
+  // Find user (case-insensitive email matching)
+  const user = await dbGet(
+    'SELECT * FROM users WHERE LOWER(email) = LOWER(?)',
+    [normalizedEmail]
+  );
+
+  if (!user) {
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+
+  // Verify password
+  const validPassword = await bcrypt.compare(password, user.password_hash);
+  if (!validPassword) {
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+
+  // Generate JWT
+  const token = jwt.sign(
+    { id: user.id, username: user.username, email: user.email },
+    config.JWT_SECRET,
+    { expiresIn: config.JWT_EXPIRES_IN }
+  );
+
+  // Set cookie
+  res.cookie('user_token', token, {
+    httpOnly: true,
+    secure: config.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+  });
+
+  res.json({
+    user: {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      avatar_url: user.avatar_url,
+      bio: user.bio,
+    },
+    token,
+  });
+}));
+
+// POST /api/user/logout
+router.post('/logout', (req, res) => {
+  res.clearCookie('user_token');
+  res.json({ message: 'Logged out successfully' });
+});
+
+// GET /api/user/me - Get current user
+router.get('/me', userAuth, asyncHandler(async (req, res) => {
+  const user = await getUserById(req.user.id);
+
+  if (!user) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  // Get stats: media count from subjects user created
+  const mediaCount = await dbGet(
+    `SELECT COUNT(m.id) as count FROM media m 
+     JOIN subjects s ON s.id = m.subject_id 
+     WHERE s.user_id = ?`,
+    [user.id]
+  );
+
+  const subjectsCount = await dbGet(
+    'SELECT COUNT(*) as count FROM subjects WHERE user_id = ?',
+    [user.id]
+  );
+
+  const followersCount = await dbGet(
+    `SELECT COUNT(*) as count FROM follows WHERE following_id = ?`,
+    [user.id]
+  );
+
+  const followingSubjectsCount = await dbGet(
+    `SELECT COUNT(*) as count FROM subject_follows WHERE user_id = ?`,
+    [user.id]
+  );
+
+  const followingCount = await dbGet(
+    `SELECT COUNT(*) as count FROM follows WHERE follower_id = ?`,
+    [user.id]
+  );
+
+  res.json({
+    user: {
+      ...user,
+      media_count: mediaCount?.count || 0,
+      subjects_count: subjectsCount?.count || 0,
+      followers_count: followersCount?.count || 0,
+      following_count: followingCount?.count || 0,
+      following_subjects_count: followingSubjectsCount?.count || 0,
+    },
+  });
+}));
+
+// PATCH /api/user/me - Update current user
+router.patch('/me', userAuth, asyncHandler(async (req, res) => {
+  const validation = updateProfileSchema.safeParse(req.body);
+  if (!validation.success) {
+    return res.status(400).json({ error: 'Validation failed', details: validation.error.errors });
+  }
+
+  const { display_name, bio, avatar_url } = validation.data;
+
+  // Build update query dynamically
+  const updates = [];
+  const values = [];
+
+  if (display_name !== undefined) {
+    updates.push('display_name = ?');
+    values.push(display_name);
+  }
+
+  if (bio !== undefined) {
+    updates.push('bio = ?');
+    values.push(bio);
+  }
+
+  if (avatar_url !== undefined) {
+    const current = await dbGet('SELECT avatar_url FROM users WHERE id = ?', [req.user.id]);
+    if (current && current.avatar_url && current.avatar_url !== avatar_url) {
+      await cloudStorage.deleteAvatar(current.avatar_url).catch(err => {
+        console.warn(`[User Profile PATCH] Error deleting old avatar ${current.avatar_url}:`, err.message);
+      });
+    }
+    updates.push('avatar_url = ?');
+    values.push(avatar_url || null);
+  }
+
+  if (updates.length === 0) {
+    return res.status(400).json({ error: 'No fields to update' });
+  }
+
+  values.push(req.user.id);
+
+  await dbRun(
+    `UPDATE users SET ${updates.join(', ')} WHERE id = ?`,
+    values
+  );
+
+  const user = await getUserById(req.user.id);
+  res.json({ user });
+}));
+
+// POST /api/user/me/password & /api/user/password - Change password
+const handlePasswordUpdate = asyncHandler(async (req, res) => {
+  const validation = passwordChangeSchema.safeParse(req.body);
+  if (!validation.success) {
+    const errorMsg = validation.error.errors[0]?.message || 'Validation failed';
+    return res.status(400).json({ error: errorMsg, details: validation.error.errors });
+  }
+
+  const { current_password, new_password } = validation.data;
+
+  // Get user with password hash
+  const user = await dbGet('SELECT * FROM users WHERE id = ?', [req.user.id]);
+  if (!user || !user.password_hash) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  // Verify current password
+  const validPassword = await bcrypt.compare(current_password, user.password_hash);
+  if (!validPassword) {
+    return res.status(400).json({ error: 'Current password is incorrect' });
+  }
+
+  // Hash new password
+  const newHash = await bcrypt.hash(new_password, 12);
+  await dbRun('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.id]);
+
+  res.json({ success: true, message: 'Password updated successfully' });
+});
+
+router.post('/me/password', userAuth, handlePasswordUpdate);
+router.post('/password', userAuth, handlePasswordUpdate);
+
+// GET /api/user/likes - Get media liked by current user
+router.get('/likes', userAuth, asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 20;
+  const offset = (page - 1) * limit;
+
+  const likes = await dbAll(`
+    SELECT 
+      l.id as like_id,
+      l.created_at,
+      l.media_id,
+      COALESCE(m.thumb_url, m.original_url) as thumb_path,
+      m.caption,
+      m.type as media_type,
+      s.name as subject_name,
+      s.slug as subject_slug
+    FROM likes l
+    JOIN media m ON m.id = l.media_id
+    JOIN subjects s ON s.id = m.subject_id
+    WHERE l.user_id = ?
+    ORDER BY l.created_at DESC
+    LIMIT ? OFFSET ?
+  `, [req.user.id, limit, offset]);
+
+  const total = await dbGet(`
+    SELECT COUNT(*) as count 
+    FROM likes l
+    JOIN media m ON m.id = l.media_id
+    WHERE l.user_id = ?
+  `, [req.user.id]);
+
+  res.json({
+    likes,
+    total: total?.count || 0,
+    page,
+    limit
+  });
+}));
+
+// GET /api/user/comments - Get comments authored by current user
+router.get('/comments', userAuth, asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 20;
+  const offset = (page - 1) * limit;
+
+  const comments = await dbAll(`
+    SELECT 
+      c.id,
+      c.content,
+      c.created_at,
+      c.media_id,
+      COALESCE(m.thumb_url, m.original_url) as thumb_path,
+      s.name as subject_name,
+      s.slug as subject_slug
+    FROM comments c
+    JOIN media m ON m.id = c.media_id
+    JOIN subjects s ON s.id = m.subject_id
+    WHERE c.user_id = ?
+    ORDER BY c.created_at DESC
+    LIMIT ? OFFSET ?
+  `, [req.user.id, limit, offset]);
+
+  const total = await dbGet(`
+    SELECT COUNT(*) as count 
+    FROM comments c
+    JOIN media m ON m.id = c.media_id
+    WHERE c.user_id = ?
+  `, [req.user.id]);
+
+  res.json({
+    comments,
+    total: total?.count || 0,
+    page,
+    limit
+  });
+}));
+
+// DELETE /api/user/comment/:id & /api/user/comments/:id - Delete a user's comment
+const handleDeleteUserComment = asyncHandler(async (req, res) => {
+  const commentId = parseInt(req.params.id);
+  if (!commentId || isNaN(commentId)) {
+    return res.status(400).json({ error: 'Invalid comment ID' });
+  }
+
+  const comment = await dbGet('SELECT * FROM comments WHERE id = ?', [commentId]);
+  if (!comment) {
+    return res.status(404).json({ error: 'Comment not found' });
+  }
+
+  if (comment.user_id !== req.user.id && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'You are not authorized to delete this comment' });
+  }
+
+  await dbRun('DELETE FROM comments WHERE id = ?', [commentId]);
+  res.json({ success: true, message: 'Comment deleted successfully' });
+});
+
+router.delete('/comment/:id', userAuth, handleDeleteUserComment);
+router.delete('/comments/:id', userAuth, handleDeleteUserComment);
+
+// GET /api/user/media/:id/comments - Get comments for media
+router.get('/media/:id/comments', asyncHandler(async (req, res) => {
+  const mediaId = parseInt(req.params.id);
+  const page = parseInt(req.query.page) || 1;
+  const limit = 20;
+  const offset = (page - 1) * limit;
+
+  // Check if media exists
+  const media = await dbGet('SELECT id FROM media WHERE id = ?', [mediaId]);
+  if (!media) {
+    return res.status(404).json({ error: 'Media not found' });
+  }
+
+  const comments = await dbAll(`
+    SELECT c.id, c.content, c.created_at, u.id as user_id, u.username,  u.avatar_url
+    FROM comments c
+    JOIN users u ON u.id = c.user_id
+    WHERE c.media_id = ?
+    ORDER BY c.created_at DESC
+    LIMIT ? OFFSET ?
+  `, [mediaId, limit, offset]);
+
+  const total = await dbGet(
+    'SELECT COUNT(*) as count FROM comments WHERE media_id = ?',
+    [mediaId]
+  );
+
+  res.json({
+    comments,
+    pagination: {
+      page,
+      limit,
+      total: total?.count || 0,
+      pages: Math.ceil((total?.count || 0) / limit),
+    },
+  });
+}));
+
+function generateRandomGuestName() {
+  const adjectives = [
+    'Cool', 'Neon', 'Cosmic', 'Golden', 'Mystic', 'Sunny', 'Velvet', 'Urban',
+    'Silver', 'Happy', 'Wandering', 'Silent', 'Electric', 'Starlight', 'Breezy',
+    'Ocean', 'Amber', 'Shadow', 'Ruby', 'Frosty', 'Solar', 'Lucky', 'Swift', 'Crystal'
+  ];
+  const nouns = [
+    'Explorer', 'Voyager', 'Fan', 'Admirer', 'Photophile', 'Dreamer',
+    'Wanderer', 'Vibe', 'Chaser', 'Observer', 'Creator', 'Nomad', 'Seeker', 'Spark', 'Echo'
+  ];
+  const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
+  const noun = nouns[Math.floor(Math.random() * nouns.length)];
+  const num = Math.floor(10 + Math.random() * 90);
+  return `${adj}${noun}${num}`;
+}
+
+// POST /api/user/media/:id/comment & /api/user/media/:id/comments - Add a comment to media
+const handleUserComment = asyncHandler(async (req, res) => {
+  const mediaId = parseInt(req.params.id);
+  const rawContent = (req.body.text || req.body.content || '').trim();
+  const validation = commentSchema.safeParse({ content: rawContent });
+  if (!validation.success) {
+    const errorMsg = validation.error.errors[0]?.message || 'Invalid comment content';
+    return res.status(400).json({ error: errorMsg, details: validation.error.errors });
+  }
+  const text = validation.data.content;
+
+  // Check if media exists
+  const media = await dbGet('SELECT id FROM media WHERE id = ?', [mediaId]);
+  if (!media) {
+    return res.status(404).json({ error: 'Media not found' });
+  }
+
+  const userId = req.user?.id || null;
+  let username = '';
+  let avatarUrl = '/uploads/avatars/default.svg';
+
+  if (userId) {
+    const u = await getUserById(userId);
+    if (u) {
+      username = u.username;
+      avatarUrl = u.avatar_url || '/uploads/avatars/default.svg';
+    }
+  } else {
+    let guestName = req.cookies?.guest_name;
+    if (!guestName || guestName === 'Viewer' || guestName === 'admin') {
+      guestName = generateRandomGuestName();
+      res.cookie('guest_name', guestName, {
+        maxAge: 30 * 24 * 60 * 60 * 1000,
+        path: '/',
+        httpOnly: false,
+        sameSite: 'lax'
+      });
+    } else {
+      guestName = sanitizeText(guestName, 50);
+    }
+    username = guestName;
+  }
+
+  // Create comment
+  const result = await dbRun(
+    'INSERT INTO comments (user_id, media_id, guest_name, content) VALUES (?, ?, ?, ?)',
+    [userId, mediaId, userId ? null : username, text]
+  );
+
+  const commentId = result.lastID;
+  const countRow = await dbGet('SELECT COUNT(*) as count FROM comments WHERE media_id = ?', [mediaId]);
+
+  const comment = {
+    id: commentId,
+    media_id: mediaId,
+    user_id: userId,
+    username,
+    avatar_url: avatarUrl,
+    content: text,
+    text,
+    created_at: new Date().toISOString()
+  };
+
+  res.status(201).json({ comment, comment_count: countRow?.count || 1 });
+});
+
+router.post('/media/:id/comment', optionalAuth, handleUserComment);
+router.post('/media/:id/comments', optionalAuth, handleUserComment);
+
+// DELETE /api/user/media/:id/comment/:commentId - Delete a comment
+router.delete('/media/:id/comment/:commentId', userAuth, asyncHandler(async (req, res) => {
+  const { id: mediaId, commentId } = req.params;
+  const userId = req.user.id;
+
+  // Check if comment exists and belongs to user
+  const comment = await dbGet(
+    'SELECT id, user_id FROM comments WHERE id = ? AND media_id = ?',
+    [commentId, mediaId]
+  );
+
+  if (!comment) {
+    return res.status(404).json({ error: 'Comment not found' });
+  }
+
+  if (comment.user_id !== userId) {
+    return res.status(403).json({ error: 'You can only delete your own comments' });
+  }
+
+  await dbRun('DELETE FROM comments WHERE id = ?', [commentId]);
+
+  res.json({ message: 'Comment deleted successfully' });
+}));
+
+// GET /api/user/:id - Get user by ID
+router.get('/:id', optionalAuth, asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  if (!id || isNaN(Number(id))) {
+    return next();
+  }
+
+  const user = await dbGet(
+    'SELECT id, username, avatar_url, bio, created_at FROM users WHERE id = ?',
+    [id]
+  );
+
+  if (!user) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  // Get stats
+  const mediaCount = await dbGet(
+    'SELECT COUNT(*) as count FROM media WHERE user_id = ?',
+    [id]
+  );
+
+  const followersCount = await dbGet(
+    'SELECT COUNT(*) as count FROM follows WHERE following_id = ?',
+    [id]
+  );
+
+  const followingCount = await dbGet(
+    'SELECT COUNT(*) as count FROM follows WHERE follower_id = ?',
+    [id]
+  );
+
+  // Check if current user is following this user
+  let is_following = false;
+  if (req.user) {
+    const follow = await dbGet(
+      'SELECT id FROM follows WHERE follower_id = ? AND following_id = ?',
+      [req.user.id, id]
+    );
+    is_following = !!follow;
+  }
+
+  res.json({
+    user: {
+      ...user,
+      media_count: mediaCount?.count || 0,
+      followers_count: followersCount?.count || 0,
+      following_count: followingCount?.count || 0,
+      is_following,
+    },
+  });
+}));
+
+// POST /api/user/:id/follow - Follow a user
+router.post('/:id/follow', userAuth, asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  if (!id || isNaN(Number(id))) return next();
+  const followerId = req.user.id;
+  const followingId = parseInt(id);
+
+  // Can't follow yourself
+  if (followerId === followingId) {
+    return res.status(400).json({ error: 'You cannot follow yourself' });
+  }
+
+  // Check if target user exists
+  const targetUser = await dbGet('SELECT id FROM users WHERE id = ?', [followingId]);
+  if (!targetUser) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  // Check if already following
+  const existingFollow = await dbGet(
+    'SELECT id FROM follows WHERE follower_id = ? AND following_id = ?',
+    [followerId, followingId]
+  );
+
+  if (existingFollow) {
+    return res.status(409).json({ error: 'You are already following this user' });
+  }
+
+  // Create follow relationship
+  await dbRun(
+    'INSERT INTO follows (follower_id, following_id) VALUES (?, ?)',
+    [followerId, followingId]
+  );
+
+  res.status(201).json({ message: 'Successfully followed user' });
+}));
+
+// DELETE /api/user/:id/follow - Unfollow a user
+router.delete('/:id/follow', userAuth, asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  if (!id || isNaN(Number(id))) return next();
+  const followerId = req.user.id;
+  const followingId = parseInt(id);
+
+  // Check if following
+  const existingFollow = await dbGet(
+    'SELECT id FROM follows WHERE follower_id = ? AND following_id = ?',
+    [followerId, followingId]
+  );
+
+  if (!existingFollow) {
+    return res.status(404).json({ error: 'You are not following this user' });
+  }
+
+  // Remove follow relationship
+  await dbRun(
+    'DELETE FROM follows WHERE follower_id = ? AND following_id = ?',
+    [followerId, followingId]
+  );
+
+  res.json({ message: 'Successfully unfollowed user' });
+}));
+
+// GET /api/user/:id/followers - Get user's followers
+router.get('/:id/followers', asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  if (!id || isNaN(Number(id))) return next();
+  const page = parseInt(req.query.page) || 1;
+  const limit = 20;
+  const offset = (page - 1) * limit;
+
+  const followers = await dbAll(
+    `SELECT u.id, u.username,  u.avatar_url, u.bio
+     FROM follows f
+     JOIN users u ON f.follower_id = u.id
+     WHERE f.following_id = ?
+     ORDER BY f.created_at DESC
+     LIMIT ? OFFSET ?`,
+    [id, limit, offset]
+  );
+
+  const total = await dbGet(
+    'SELECT COUNT(*) as count FROM follows WHERE following_id = ?',
+    [id]
+  );
+
+  res.json({
+    followers,
+    pagination: {
+      page,
+      limit,
+      total: total?.count || 0,
+      pages: Math.ceil((total?.count || 0) / limit),
+    },
+  });
+}));
+
+// GET /api/user/:id/following - Get users that this user follows
+router.get('/:id/following', asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  if (!id || isNaN(Number(id))) return next();
+  const page = parseInt(req.query.page) || 1;
+  const limit = 20;
+  const offset = (page - 1) * limit;
+
+  const following = await dbAll(
+    `SELECT u.id, u.username,  u.avatar_url, u.bio
+     FROM follows f
+     JOIN users u ON f.following_id = u.id
+     WHERE f.follower_id = ?
+     ORDER BY f.created_at DESC
+     LIMIT ? OFFSET ?`,
+    [id, limit, offset]
+  );
+
+  const total = await dbGet(
+    'SELECT COUNT(*) as count FROM follows WHERE follower_id = ?',
+    [id]
+  );
+
+  res.json({
+    following,
+    pagination: {
+      page,
+      limit,
+      total: total?.count || 0,
+      pages: Math.ceil((total?.count || 0) / limit),
+    },
+  });
+}));
+
+// GET /api/user/media/:id/like - Check if user liked media and get count
+router.get('/media/:id/like', userAuth, asyncHandler(async (req, res) => {
+  const mediaId = parseInt(req.params.id);
+  const userId = req.user.id;
+
+  // Check if media exists
+  const media = await dbGet('SELECT id FROM media WHERE id = ?', [mediaId]);
+  if (!media) {
+    return res.status(404).json({ error: 'Media not found' });
+  }
+
+  // Check if user liked this media
+  const existingLike = await dbGet(
+    'SELECT id FROM likes WHERE user_id = ? AND media_id = ?',
+    [userId, mediaId]
+  );
+
+  // Get total like count
+  const likeCount = await dbGet(
+    'SELECT COUNT(*) as count FROM likes WHERE media_id = ?',
+    [mediaId]
+  );
+
+  res.json({
+    liked: !!existingLike,
+    count: likeCount?.count || 0,
+  });
+}));
+
+// POST /api/user/media/:id/like - Like a media item (supports user or session)
+router.post('/media/:id/like', optionalAuth, asyncHandler(async (req, res) => {
+  const mediaId = parseInt(req.params.id);
+  const media = await dbGet('SELECT id FROM media WHERE id = ?', [mediaId]);
+  if (!media) {
+    return res.status(404).json({ error: 'Media not found' });
+  }
+
+  let sessionId = req.cookies.viewer_id;
+  if (!sessionId && !req.user?.id) {
+    sessionId = 'v_' + Math.random().toString(36).substring(2, 12) + Date.now().toString(36);
+    res.cookie('viewer_id', sessionId, { maxAge: 365 * 24 * 60 * 60 * 1000, httpOnly: true, sameSite: 'lax' });
+  }
+
+  const userId = req.user?.id || null;
+
+  // Check if already liked
+  let existingLike;
+  if (userId) {
+    existingLike = await dbGet('SELECT id FROM likes WHERE user_id = ? AND media_id = ?', [userId, mediaId]);
+  } else {
+    existingLike = await dbGet('SELECT id FROM likes WHERE session_id = ? AND media_id = ?', [sessionId, mediaId]);
+  }
+
+  if (existingLike) {
+    const likeCount = await dbGet('SELECT COUNT(*) as count FROM likes WHERE media_id = ?', [mediaId]);
+    return res.json({
+      message: 'Already liked this media',
+      liked: true,
+      like_count: likeCount?.count || 0,
+    });
+  }
+
+  // Create like
+  await dbRun(
+    'INSERT INTO likes (user_id, session_id, media_id) VALUES (?, ?, ?)',
+    [userId, sessionId, mediaId]
+  );
+
+  const likeCount = await dbGet('SELECT COUNT(*) as count FROM likes WHERE media_id = ?', [mediaId]);
+
+  res.status(201).json({
+    message: 'Media liked successfully',
+    liked: true,
+    like_count: likeCount?.count || 0,
+  });
+}));
+
+// DELETE /api/user/media/:id/like - Unlike a media item
+router.delete('/media/:id/like', optionalAuth, asyncHandler(async (req, res) => {
+  const mediaId = parseInt(req.params.id);
+  const media = await dbGet('SELECT id FROM media WHERE id = ?', [mediaId]);
+  if (!media) {
+    return res.status(404).json({ error: 'Media not found' });
+  }
+
+  const sessionId = req.cookies.viewer_id;
+  const userId = req.user?.id || null;
+
+  if (userId) {
+    await dbRun('DELETE FROM likes WHERE user_id = ? AND media_id = ?', [userId, mediaId]);
+  } else if (sessionId) {
+    await dbRun('DELETE FROM likes WHERE session_id = ? AND media_id = ?', [sessionId, mediaId]);
+  }
+
+  const likeCount = await dbGet('SELECT COUNT(*) as count FROM likes WHERE media_id = ?', [mediaId]);
+
+  res.json({
+    message: 'Media unliked successfully',
+    liked: false,
+    like_count: likeCount?.count || 0,
+  });
+}));
+
+// ============================================
+// SUBJECT FOLLOW ENDPOINTS
+// ============================================
+
+// GET /api/user/subjects/:id/follow - Check if user follows subject
+router.get('/subjects/:id/follow', userAuth, asyncHandler(async (req, res) => {
+  const subjectId = parseInt(req.params.id);
+  const userId = req.user.id;
+
+  // Check if subject exists
+  const subject = await dbGet('SELECT id FROM subjects WHERE id = ?', [subjectId]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Subject not found' });
+  }
+
+  // Check if user follows this subject
+  const existingFollow = await dbGet(
+    'SELECT id FROM subject_follows WHERE user_id = ? AND subject_id = ?',
+    [userId, subjectId]
+  );
+
+  // Get follower count
+  const followerCount = await dbGet(
+    'SELECT COUNT(*) as count FROM subject_follows WHERE subject_id = ?',
+    [subjectId]
+  );
+
+  res.json({
+    following: !!existingFollow,
+    follower_count: followerCount?.count || 0,
+  });
+}));
+
+// POST /api/user/subjects/:id/follow - Follow a subject
+router.post('/subjects/:id/follow', userAuth, asyncHandler(async (req, res) => {
+  const subjectId = parseInt(req.params.id);
+  const userId = req.user.id;
+
+  // Check if subject exists
+  const subject = await dbGet('SELECT id FROM subjects WHERE id = ?', [subjectId]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Subject not found' });
+  }
+
+  // Check if already following
+  const existingFollow = await dbGet(
+    'SELECT id FROM subject_follows WHERE user_id = ? AND subject_id = ?',
+    [userId, subjectId]
+  );
+
+  if (existingFollow) {
+    return res.status(409).json({ error: 'You are already following this subject' });
+  }
+
+  // Create follow relationship
+  await dbRun(
+    'INSERT INTO subject_follows (user_id, subject_id) VALUES (?, ?)',
+    [userId, subjectId]
+  );
+
+  // Get updated follower count
+  const followerCount = await dbGet(
+    'SELECT COUNT(*) as count FROM subject_follows WHERE subject_id = ?',
+    [subjectId]
+  );
+
+  res.status(201).json({
+    message: 'Successfully followed subject',
+    following: true,
+    follower_count: followerCount?.count || 0,
+  });
+}));
+
+// DELETE /api/user/subjects/:id/follow - Unfollow a subject
+router.delete('/subjects/:id/follow', userAuth, asyncHandler(async (req, res) => {
+  const subjectId = parseInt(req.params.id);
+  const userId = req.user.id;
+
+  // Check if subject exists
+  const subject = await dbGet('SELECT id FROM subjects WHERE id = ?', [subjectId]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Subject not found' });
+  }
+
+  // Check if following
+  const existingFollow = await dbGet(
+    'SELECT id FROM subject_follows WHERE user_id = ? AND subject_id = ?',
+    [userId, subjectId]
+  );
+
+  if (!existingFollow) {
+    return res.status(404).json({ error: 'You are not following this subject' });
+  }
+
+  // Remove follow relationship
+  await dbRun(
+    'DELETE FROM subject_follows WHERE user_id = ? AND subject_id = ?',
+    [userId, subjectId]
+  );
+
+  // Get updated follower count
+  const followerCount = await dbGet(
+    'SELECT COUNT(*) as count FROM subject_follows WHERE subject_id = ?',
+    [subjectId]
+  );
+
+  res.json({
+    message: 'Successfully unfollowed subject',
+    following: false,
+    follower_count: followerCount?.count || 0,
+  });
+}));
+
+// GET /api/user/subjects/following - Get subjects the user follows
+router.get('/subjects/following', userAuth, asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+  const page = parseInt(req.query.page) || 1;
+  const limit = 20;
+  const offset = (page - 1) * limit;
+
+  const subjects = await dbAll(`
+    SELECT s.*, 
+      COUNT(DISTINCT m.id) as media_count,
+      (SELECT COUNT(*) FROM subject_follows WHERE subject_id = s.id) as follower_count
+    FROM subject_follows sf
+    JOIN subjects s ON s.id = sf.subject_id
+    LEFT JOIN media m ON m.subject_id = s.id
+    WHERE sf.user_id = ?
+    GROUP BY s.id, sf.created_at
+    ORDER BY sf.created_at DESC
+    LIMIT ? OFFSET ?
+  `, [userId, limit, offset]);
+
+  const total = await dbGet(
+    'SELECT COUNT(*) as count FROM subject_follows WHERE user_id = ?',
+    [userId]
+  );
+
+  res.json({
+    subjects,
+    pagination: {
+      page,
+      limit,
+      total: total?.count || 0,
+      pages: Math.ceil((total?.count || 0) / limit),
+    },
+  });
+}));
+
+// ============================================
+// USER AVATAR & DASHBOARD MANAGEMENT ENDPOINTS
+// ============================================
+
+function parseAvatarUpload(req, folderName = null) {
+  return new Promise((resolve, reject) => {
+    const Busboy = require('busboy');
+    const path = require('path');
+    const { processImage, isValidImageType, convertToJpg } = require('../utils/upload');
+    const bb = Busboy({
+      headers: req.headers,
+      limits: { files: 1, fileSize: 10 * 1024 * 1024 }
+    });
+
+    const filePromises = [];
+    let parsingError = null;
+
+    bb.on('file', (fieldname, file, info) => {
+      const { filename, mimeType } = info;
+      if (!filename) {
+        file.resume();
+        return;
+      }
+
+      const cleanMime = (mimeType || '').toLowerCase().split(';')[0].trim();
+      const ext = path.extname(filename).toLowerCase();
+      const validExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp', '.tiff'];
+      const isImage = isValidImageType(cleanMime) || validExts.includes(ext);
+
+      if (!isImage) {
+        parsingError = new Error('Invalid image type. Only JPG, PNG, GIF, WebP allowed.');
+        file.resume();
+        return;
+      }
+
+      const filePromise = new Promise((resolveFile, rejectFile) => {
+        const chunks = [];
+        file.on('data', chunk => chunks.push(chunk));
+        file.on('end', async () => {
+          try {
+            const buffer = Buffer.concat(chunks);
+            if (buffer.length === 0) {
+              return rejectFile(new Error('Uploaded file is empty'));
+            }
+
+            // Automatically convert any image format to JPEG in memory first
+            const { buffer: jpgBuffer, filename: jpgFilename, mimeType: jpgMime } = await convertToJpg(buffer, filename, {
+              width: 400,
+              height: 400,
+              fit: 'cover',
+              quality: 85
+            });
+
+            const settings = await aiService.getAISettings();
+            if (settings.storage_provider === 'cloud') {
+              try {
+                const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName);
+                if (cloudResult && cloudResult.url) {
+                  return resolveFile(cloudResult.url);
+                }
+              } catch (cloudErr) {
+                console.warn('[User Avatar Upload] ImgLink failed, falling back to local:', cloudErr.message);
+              }
+            }
+
+            const result = await processImage(jpgBuffer, 'avatar', jpgFilename);
+            resolveFile(result.url);
+          } catch (err) {
+            rejectFile(err);
+          }
+        });
+        file.on('error', rejectFile);
+      });
+
+      filePromises.push(filePromise);
+    });
+
+    bb.on('error', err => reject(err));
+
+    let isDone = false;
+    async function onFinish() {
+      if (isDone) return;
+      isDone = true;
+      try {
+        if (parsingError) return reject(parsingError);
+        if (filePromises.length === 0) {
+          return reject(new Error('No avatar file provided'));
+        }
+        const urls = await Promise.all(filePromises);
+        if (!urls[0]) {
+          return reject(new Error('No avatar file provided'));
+        }
+        resolve(urls[0]);
+      } catch (err) {
+        reject(err);
+      }
+    }
+
+    bb.on('finish', onFinish);
+    bb.on('close', onFinish);
+
+    req.pipe(bb);
+  });
+}
+
+function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
+  const { processImage, isValidImageType, isValidVideoType, generateFilename, convertToJpg } = require('../utils/upload');
+  const Busboy = require('busboy');
+  const path = require('path');
+  const fs = require('fs');
+
+  return new Promise((resolve, reject) => {
+    const bb = Busboy({
+      headers: req.headers,
+      limits: { files: 20, fileSize: 100 * 1024 * 1024 }
+    });
+
+    const files = [];
+    const filePromises = [];
+    let fileCount = 0;
+    const maxFiles = 20;
+    let fieldCaption = '';
+
+    bb.on('field', (fieldname, val) => {
+      if (fieldname === 'caption') fieldCaption = sanitizeText(val, 1000);
+    });
+
+    bb.on('file', (fieldname, file, info) => {
+      const { filename, mimeType } = info;
+      if (fileCount >= maxFiles || !filename) {
+        file.resume();
+        return;
+      }
+
+      const chunks = [];
+      file.on('data', chunk => chunks.push(chunk));
+
+      const filePromise = new Promise(resolveFile => {
+        file.on('end', async () => {
+          const buffer = Buffer.concat(chunks);
+          const isImage = isValidImageType(mimeType);
+          const isVideo = isValidVideoType(mimeType);
+
+          if (!isImage && !isVideo) {
+            files.push({ error: `Invalid file type: ${filename}` });
+            resolveFile();
+            return;
+          }
+
+          const type = isImage ? 'image' : 'video';
+          try {
+            let originalUrl = '';
+            let thumbUrl = '';
+            let storageProvider = 'local';
+            let externalId = '';
+
+            const settings = await aiService.getAISettings();
+            const useCloud = settings.storage_provider === 'cloud';
+
+            if (isImage) {
+              // Automatically convert any uploaded image to optimized JPEG in memory
+              const { buffer: jpgBuffer, filename: jpgFilename, mimeType: jpgMime } = await convertToJpg(buffer, filename, {
+                quality: 90
+              });
+
+              if (useCloud) {
+                try {
+                  const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName);
+                  originalUrl = cloudResult.url;
+                  thumbUrl = cloudResult.thumb_url;
+                  externalId = cloudResult.id || '';
+                  storageProvider = 'imglink';
+                } catch (cloudErr) {
+                  console.warn('[User Media Upload] ImgLink failed, falling back to local:', cloudErr.message);
+                }
+              }
+
+              if (!originalUrl) {
+                const original = await processImage(jpgBuffer, 'original', jpgFilename);
+                const thumb = await processImage(jpgBuffer, 'thumb', jpgFilename);
+                originalUrl = original.url;
+                thumbUrl = thumb.url;
+              }
+            } else {
+              if (useCloud) {
+                try {
+                  const catboxResult = await cloudStorage.uploadVideoToCatbox(buffer, filename);
+                  originalUrl = catboxResult.url;
+                  storageProvider = 'catbox';
+                  externalId = catboxResult.filename || '';
+
+                  try {
+                    const { extractVideoFirstFrame } = require('../utils/aiService');
+                    const thumbsDir = path.join(config.UPLOADS_DIR, 'thumbs');
+                    if (!fs.existsSync(thumbsDir)) fs.mkdirSync(thumbsDir, { recursive: true });
+
+                    const tempExt = path.extname(filename).toLowerCase() || '.mp4';
+                    const tempVideoName = `upload_tmp_${Date.now()}${tempExt}`;
+                    const tempVideoPath = path.join(thumbsDir, tempVideoName);
+                    await fs.promises.writeFile(tempVideoPath, buffer);
+
+                    const frameRes = extractVideoFirstFrame(tempVideoPath);
+                    await fs.promises.unlink(tempVideoPath).catch(() => {});
+
+                    if (frameRes && frameRes.filePath && fs.existsSync(frameRes.filePath)) {
+                      const frameBuf = await fs.promises.readFile(frameRes.filePath);
+                      const posterCloud = await cloudStorage.uploadImageToImgLink(frameBuf, path.basename(frameRes.filePath), 'image/jpeg', null, folderName);
+                      thumbUrl = posterCloud.thumb_url || posterCloud.url || frameRes.url;
+                    }
+                  } catch (pErr) {
+                    console.warn('Video poster cloud upload error:', pErr.message);
+                  }
+                } catch (catboxErr) {
+                  console.warn('[User Media Upload] Catbox failed, falling back to local:', catboxErr.message);
+                }
+              }
+
+              if (!originalUrl) {
+                const ext = path.extname(filename).toLowerCase();
+                const newFilename = generateFilename(filename, 'video-');
+                const videosDir = path.join(config.UPLOADS_DIR, 'videos');
+                if (!fs.existsSync(videosDir)) {
+                  fs.mkdirSync(videosDir, { recursive: true });
+                }
+                const videoPath = path.join(videosDir, newFilename);
+                await fs.promises.writeFile(videoPath, buffer);
+                originalUrl = `/uploads/videos/${newFilename}`;
+
+                const { generateVideoPoster } = require('../utils/thumbs');
+                const posterFilename = newFilename.replace(ext, '.jpg');
+                const posterPath = path.join(config.UPLOADS_DIR, 'thumbs', posterFilename);
+                const posterGenerated = await generateVideoPoster(videoPath, posterPath);
+                thumbUrl = posterGenerated ? `/uploads/thumbs/${posterFilename}` : '';
+              }
+            }
+
+            const maxOrder = await dbGet(
+              'SELECT MAX(sort_order) as max_order FROM media WHERE subject_id = ?',
+              [subjectId]
+            );
+            const sortOrder = (maxOrder?.max_order || 0) + 1 + fileCount;
+
+            const result = await dbRun(
+              `INSERT INTO media (subject_id, user_id, type, original_url, thumb_url, caption, sort_order, storage_provider, external_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+              [subjectId, userId, type, originalUrl, thumbUrl, fieldCaption, sortOrder, storageProvider, externalId]
+            );
+
+            const media = await dbGet('SELECT * FROM media WHERE id = ?', [result.lastID]);
+            files.push({ success: true, media });
+          } catch (err) {
+            console.error('Media processing error:', err);
+            files.push({ error: `Failed to process: ${filename}` });
+          }
+          fileCount++;
+          resolveFile();
+        });
+      });
+      filePromises.push(filePromise);
+    });
+
+    let isDone = false;
+    async function finish() {
+      if (isDone) return;
+      isDone = true;
+      await Promise.all(filePromises);
+      resolve(files);
+    }
+
+    bb.on('finish', finish);
+    bb.on('close', finish);
+    bb.on('error', err => reject(err));
+
+    req.pipe(bb);
+  });
+}
+
+async function generateUniqueSubjectSlug(name) {
+  let baseSlug = generateSafeBaseSlug(name);
+  let slug = baseSlug;
+  let counter = 1;
+
+  while (true) {
+    const existing = await dbGet('SELECT id FROM subjects WHERE slug = ?', [slug]);
+    if (!existing) {
+      return slug;
+    }
+    counter++;
+    slug = `${baseSlug}-${counter}`;
+  }
+}
+
+// POST /api/user/avatar & /api/user/me/avatar - Upload user avatar
+router.post(['/avatar', '/me/avatar'], userAuth, asyncHandler(async (req, res) => {
+  const current = await dbGet('SELECT avatar_url FROM users WHERE id = ?', [req.user.id]);
+  const avatarUrl = await parseAvatarUpload(req, 'Avatars');
+  if (current && current.avatar_url && current.avatar_url !== avatarUrl) {
+    await cloudStorage.deleteAvatar(current.avatar_url).catch(err => {
+      console.warn(`[User Avatar] Error deleting old avatar ${current.avatar_url}:`, err.message);
+    });
+  }
+  await dbRun('UPDATE users SET avatar_url = ? WHERE id = ?', [avatarUrl, req.user.id]);
+  const user = await getUserById(req.user.id);
+  res.json({ success: true, avatar_url: avatarUrl, user });
+}));
+
+// DELETE /api/user/avatar - Remove user avatar
+router.delete('/avatar', userAuth, asyncHandler(async (req, res) => {
+  const current = await dbGet('SELECT avatar_url FROM users WHERE id = ?', [req.user.id]);
+  if (current && current.avatar_url) {
+    await cloudStorage.deleteAvatar(current.avatar_url).catch(err => {
+      console.warn(`[User Avatar Delete] Error deleting old avatar ${current.avatar_url}:`, err.message);
+    });
+  }
+  await dbRun("UPDATE users SET avatar_url = '' WHERE id = ?", [req.user.id]);
+  const user = await getUserById(req.user.id);
+  res.json({ success: true, avatar_url: '', user });
+}));
+
+// ============================================
+// USER-CREATED PROFILES (SUBJECTS) ENDPOINTS
+// ============================================
+
+// POST /api/user/subjects - Create a new profile/subject
+router.post('/subjects', userAuth, asyncHandler(async (req, res) => {
+  const validation = createUserSubjectSchema.safeParse(req.body);
+  if (!validation.success) {
+    return res.status(400).json({ error: 'Validation failed', details: validation.error.errors });
+  }
+
+  const { name, bio, avatar_url, country, age } = validation.data;
+  const slug = await generateUniqueSubjectSlug(name);
+
+  const result = await dbRun(
+    `INSERT INTO subjects (slug, name, bio, avatar_url, country, age, user_id, is_active, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, datetime('now'), datetime('now'))`,
+    [slug, name, bio || '', avatar_url || '', country || '', age || null, req.user.id]
+  );
+
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ?', [result.lastID]);
+
+  // Pre-create folder on ImgLink for this profile if cloud storage is configured
+  cloudStorage.createImgLinkAlbum(name).catch(e => {
+    console.warn('[User Create Subject] ImgLink album pre-create:', e.message);
+  });
+
+  // Calculate uniqueness score for new subject avatar
+  if (avatar_url) {
+    aiWorker.queueAvatarDuplicationCheck(result.lastID);
+  }
+
+  res.status(201).json({
+    success: true,
+    message: 'Profile created successfully and published to Universal Dashboard',
+    subject,
+  });
+}));
+
+// GET /api/user/my-subjects - List all profiles created by current user
+router.get('/my-subjects', userAuth, asyncHandler(async (req, res) => {
+  const subjects = await dbAll(`
+    SELECT s.*,
+      COUNT(DISTINCT m.id) as media_count,
+      (SELECT COUNT(*) FROM subject_follows WHERE subject_id = s.id) as follower_count,
+      (SELECT COUNT(*) FROM likes l JOIN media m2 ON m2.id = l.media_id WHERE m2.subject_id = s.id) as total_likes
+    FROM subjects s
+    LEFT JOIN media m ON m.subject_id = s.id
+    WHERE s.user_id = ?
+    GROUP BY s.id
+    ORDER BY s.created_at DESC
+  `, [req.user.id]);
+
+  for (const s of subjects) {
+    s.recent_media = await dbAll(
+      'SELECT id, type, original_url, thumb_url, caption, created_at FROM media WHERE subject_id = ? ORDER BY sort_order ASC, created_at DESC LIMIT 6',
+      [s.id]
+    );
+  }
+
+  res.json({ subjects });
+}));
+
+// GET /api/user/my-subjects/:id - Get specific profile created by current user
+router.get('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const subject = await dbGet(
+    `SELECT s.*,
+      COUNT(DISTINCT m.id) as media_count,
+      (SELECT COUNT(*) FROM subject_follows WHERE subject_id = s.id) as follower_count,
+      (SELECT COUNT(*) FROM likes l JOIN media m2 ON m2.id = l.media_id WHERE m2.subject_id = s.id) as total_likes
+    FROM subjects s
+    LEFT JOIN media m ON m.subject_id = s.id
+    WHERE s.id = ? AND s.user_id = ?
+    GROUP BY s.id`,
+    [id, req.user.id]
+  );
+
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  res.json({ subject });
+}));
+
+// PATCH /api/user/my-subjects/:id - Update profile created by current user
+router.patch('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  const validation = updateUserSubjectSchema.safeParse(req.body);
+  if (!validation.success) {
+    return res.status(400).json({ error: 'Validation failed', details: validation.error.errors });
+  }
+
+  const { name, bio, avatar_url, country, age } = validation.data;
+  const updates = [];
+  const values = [];
+
+  if (name !== undefined) {
+    updates.push('name = ?');
+    values.push(name);
+  }
+  if (bio !== undefined) {
+    updates.push('bio = ?');
+    values.push(bio);
+  }
+  if (avatar_url !== undefined) {
+    if (subject.avatar_url && subject.avatar_url !== avatar_url) {
+      await cloudStorage.deleteAvatar(subject.avatar_url).catch(err => {
+        console.warn(`[User Subject PATCH] Error deleting old avatar ${subject.avatar_url}:`, err.message);
+      });
+    }
+    updates.push('avatar_url = ?');
+    values.push(avatar_url || null);
+  }
+  if (country !== undefined) {
+    updates.push('country = ?');
+    values.push(country);
+  }
+  if (age !== undefined) {
+    updates.push('age = ?');
+    values.push(age);
+  }
+
+  if (updates.length === 0) {
+    return res.status(400).json({ error: 'No fields to update' });
+  }
+
+  updates.push("updated_at = datetime('now')");
+  values.push(id, req.user.id);
+
+  await dbRun(`UPDATE subjects SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, values);
+
+  const updatedSubject = await dbGet('SELECT * FROM subjects WHERE id = ?', [id]);
+  res.json({ success: true, subject: updatedSubject });
+}));
+
+// DELETE /api/user/my-subjects/:id - Delete profile and all underneath media
+router.delete('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  // 1. Delete all associated media files from remote cloud storage and local disk
+  const mediaList = await dbAll('SELECT * FROM media WHERE subject_id = ?', [id]);
+  for (const item of mediaList) {
+    await cloudStorage.deleteMediaItem(item);
+  }
+
+  // 2. Delete avatar if remote or local
+  if (subject.avatar_url) {
+    await cloudStorage.deleteAvatar(subject.avatar_url);
+  }
+
+  await dbRun('DELETE FROM media WHERE subject_id = ?', [id]);
+  await dbRun('DELETE FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  res.json({ success: true, message: 'Profile and all associated media deleted successfully' });
+}));
+
+// POST /api/user/my-subjects/:id/avatar - Upload avatar for a user profile
+router.post('/my-subjects/:id/avatar', userAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  const avatarUrl = await parseAvatarUpload(req, subject.name);
+  if (subject.avatar_url && subject.avatar_url !== avatarUrl) {
+    await cloudStorage.deleteAvatar(subject.avatar_url).catch(err => {
+      console.warn(`[User Subject Avatar] Error deleting old avatar ${subject.avatar_url}:`, err.message);
+    });
+  }
+  await dbRun("UPDATE subjects SET avatar_url = ?, updated_at = datetime('now') WHERE id = ?", [avatarUrl, id]);
+
+  res.json({ success: true, avatar_url: avatarUrl });
+}));
+
+// GET /api/user/my-subjects/:id/media - Get all media for user profile
+router.get('/my-subjects/:id/media', userAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  const media = await dbAll(`
+    SELECT m.*,
+      (SELECT COUNT(*) FROM likes WHERE media_id = m.id) as like_count,
+      (SELECT COUNT(*) FROM comments WHERE media_id = m.id) as comment_count
+    FROM media m
+    WHERE m.subject_id = ?
+    ORDER BY m.sort_order ASC, m.created_at DESC
+  `, [id]);
+
+  res.json({ media });
+}));
+
+// POST /api/user/my-subjects/:id/media - Upload media (photos/videos) to user profile
+router.post('/my-subjects/:id/media', userAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  const files = await parseUserMediaUpload(req, id, req.user.id, subject.name);
+  const successes = files.filter(f => f.success && f.media?.id);
+  const mediaIds = successes.map(f => f.media.id);
+  if (mediaIds.length > 0) {
+    aiWorker.queueTwoStageUploadCheck(id, mediaIds);
+  }
+  res.json({ success: true, files });
+}));
+
+// DELETE /api/user/my-subjects/:id/media/:mediaId - Delete media from user profile
+router.delete('/my-subjects/:id/media/:mediaId', userAuth, asyncHandler(async (req, res) => {
+  const { id, mediaId } = req.params;
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  const media = await dbGet('SELECT * FROM media WHERE id = ? AND subject_id = ?', [mediaId, id]);
+  if (!media) {
+    return res.status(404).json({ error: 'Media not found' });
+  }
+
+  await cloudStorage.deleteMediaItem(media);
+  await dbRun('DELETE FROM media WHERE id = ? AND subject_id = ?', [mediaId, id]);
+  res.json({ success: true, message: 'Media deleted successfully' });
+}));
+
+// PATCH /api/user/my-subjects/:id/media/:mediaId - Update caption
+router.patch('/my-subjects/:id/media/:mediaId', userAuth, asyncHandler(async (req, res) => {
+  const { id, mediaId } = req.params;
+  const subject = await dbGet('SELECT * FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Profile not found or access denied' });
+  }
+
+  const caption = (req.body.caption || '').trim();
+  await dbRun('UPDATE media SET caption = ? WHERE id = ? AND subject_id = ?', [caption, mediaId, id]);
+
+  const updatedMedia = await dbGet('SELECT * FROM media WHERE id = ?', [mediaId]);
+  res.json({ success: true, media: updatedMedia });
+}));
+
+// ============================================
+// FEED, RECOMMENDATIONS & UNIVERSAL ENDPOINTS
+// ============================================
+
+// GET /api/user/feed - Media feed from followed profiles with Random-Latest algorithm
+router.get('/feed', userAuth, asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 8;
+  const offset = (page - 1) * limit;
+  const seed = parseInt(req.query.seed) || (req.user.id * 10007 + 42);
+
+  // Get list of subjects the user follows
+  const followedSubjects = await dbAll(`
+    SELECT s.id, s.name, s.slug, s.avatar_url
+    FROM subject_follows sf
+    JOIN subjects s ON s.id = sf.subject_id
+    WHERE sf.user_id = ? AND s.is_active = 1
+    ORDER BY s.name ASC
+  `, [req.user.id]);
+
+  const subjectIds = followedSubjects.map(s => s.id);
+
+  if (subjectIds.length === 0) {
+    return res.json({
+      media: [],
+      followed_subjects: [],
+      seed,
+      pagination: { page, limit, total: 0, pages: 0, has_more: false }
+    });
+  }
+
+  const placeholders = subjectIds.map(() => '?').join(',');
+
+  // Random-Latest Algorithm:
+  // 1. Partitions media by subject_id ordered by created_at DESC to get per-profile recency rank
+  // 2. Groups into recency tiers (((rm.recency_rank - 1) / 2) ASC) so latest posts from all profiles come first
+  // 3. Within each tier, pseudo-randomly interleaves posts from different followed profiles using deterministic seed
+  const media = await dbAll(`
+    WITH ranked_media AS (
+      SELECT m.*,
+        ROW_NUMBER() OVER(
+          PARTITION BY m.subject_id 
+          ORDER BY m.created_at DESC
+        ) as recency_rank
+      FROM media m
+      WHERE m.subject_id IN (${placeholders})
+    )
+    SELECT rm.*,
+      s.name as subject_name,
+      s.slug as subject_slug,
+      s.avatar_url as subject_avatar,
+      (SELECT COUNT(*) FROM likes WHERE media_id = rm.id) as like_count,
+      (SELECT COUNT(*) FROM comments WHERE media_id = rm.id) as comment_count,
+      EXISTS(SELECT 1 FROM likes WHERE media_id = rm.id AND user_id = ?) as liked_by_me
+    FROM ranked_media rm
+    JOIN subjects s ON s.id = rm.subject_id
+    ORDER BY
+      ((rm.recency_rank - 1) / 2) ASC,
+      ABS((rm.id * 31 + rm.subject_id * 17 + ?) % 999983) ASC
+    LIMIT ? OFFSET ?
+  `, [...subjectIds, req.user.id, seed, limit, offset]);
+
+  const total = await dbGet(`
+    SELECT COUNT(*) as count FROM media WHERE subject_id IN (${placeholders})
+  `, subjectIds);
+
+  const totalCount = total?.count || 0;
+
+  res.json({
+    media,
+    followed_subjects: followedSubjects,
+    seed,
+    pagination: {
+      page,
+      limit,
+      total: totalCount,
+      pages: Math.ceil(totalCount / limit),
+      has_more: (offset + media.length) < totalCount
+    }
+  });
+}));
+
+// GET /api/user/recommendations - Random suggestions for profiles to follow
+router.get('/recommendations', userAuth, asyncHandler(async (req, res) => {
+  const limit = parseInt(req.query.limit) || 6;
+
+  const recommendations = await dbAll(`
+    SELECT s.id, s.name, s.slug, s.bio, s.avatar_url, s.country, s.age,
+      COUNT(DISTINCT m.id) as media_count,
+      (SELECT COUNT(*) FROM subject_follows WHERE subject_id = s.id) as follower_count
+    FROM subjects s
+    LEFT JOIN media m ON m.subject_id = s.id
+    WHERE s.is_active = 1
+      AND s.id NOT IN (SELECT subject_id FROM subject_follows WHERE user_id = ?)
+      AND (s.user_id IS NULL OR s.user_id != ?)
+    GROUP BY s.id
+    ORDER BY RANDOM()
+    LIMIT ?
+  `, [req.user.id, req.user.id, limit]);
+
+  res.json({ recommendations });
+}));
+
+// GET /api/user/universal - Universal dashboard subjects with following state, filters and sorting
+router.get('/universal', userAuth, asyncHandler(async (req, res) => {
+  const { 
+    sort = 'trending', 
+    country = '', 
+    ageGroup = '',
+    page = 1,
+    limit = 0
+  } = req.query;
+  const search = req.query.search || req.query.q || '';
+  const numLimit = Number(limit) || 0;
+  const numPage = Math.max(1, Number(page) || 1);
+  const offset = numLimit > 0 ? (numPage - 1) * numLimit : 0;
+
+  let orderBy = 's.created_at DESC';
+  if (sort === 'most_followed') orderBy = 'follower_count DESC, s.created_at DESC';
+  else if (sort === 'most_liked') orderBy = 'total_likes DESC, s.created_at DESC';
+  else if (sort === 'trending') orderBy = 'likes_24h DESC, total_likes DESC, s.created_at DESC';
+  else if (sort === 'alpha_asc' || sort === 'a-z') orderBy = 's.name ASC';
+  else if (sort === 'alpha_desc' || sort === 'z-a') orderBy = 's.name DESC';
+  else if (sort === 'new') orderBy = 's.created_at DESC';
+
+  const whereClauses = ['s.is_active = 1'];
+  const params = [];
+
+  if (search) {
+    whereClauses.push('(s.name LIKE ? OR s.bio LIKE ? OR s.slug LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
+  if (country) {
+    whereClauses.push('s.country = ?');
+    params.push(country);
+  }
+
+  if (ageGroup) {
+    if (ageGroup === '18-27') {
+      whereClauses.push('s.age >= 18 AND s.age <= 27');
+    } else if (ageGroup === '28-35') {
+      whereClauses.push('s.age >= 28 AND s.age <= 35');
+    } else if (ageGroup === '36-45') {
+      whereClauses.push('s.age >= 36 AND s.age <= 45');
+    } else if (ageGroup === '46+' || ageGroup === '46 and above') {
+      whereClauses.push('s.age >= 46');
+    }
+  }
+
+  // Count total matching subjects
+  const countRow = await dbGet(`
+    SELECT COUNT(*) as count FROM subjects s
+    WHERE ${whereClauses.join(' AND ')}
+  `, params);
+  const total = countRow ? (countRow.count || 0) : 0;
+
+  let paginationSql = '';
+  const queryParams = [req.user.id, ...params];
+  if (numLimit > 0) {
+    paginationSql = ' LIMIT ? OFFSET ?';
+    queryParams.push(numLimit, offset);
+  }
+
+  const subjects = await dbAll(`
+    SELECT s.*,
+      u.username as creator_username,
+      COUNT(DISTINCT m.id) as media_count,
+      (SELECT COUNT(*) FROM subject_follows WHERE subject_id = s.id) as follower_count,
+      (SELECT COUNT(*) FROM likes l JOIN media m2 ON m2.id = l.media_id WHERE m2.subject_id = s.id) as total_likes,
+      (SELECT COUNT(*) FROM likes l3 JOIN media m3 ON m3.id = l3.media_id WHERE m3.subject_id = s.id AND l3.created_at >= datetime('now', '-24 hours')) as likes_24h,
+      EXISTS(SELECT 1 FROM subject_follows sf WHERE sf.subject_id = s.id AND sf.user_id = ?) as is_following
+    FROM subjects s
+    LEFT JOIN users u ON u.id = s.user_id
+    LEFT JOIN media m ON m.subject_id = s.id
+    WHERE ${whereClauses.join(' AND ')}
+    GROUP BY s.id, u.username
+    ORDER BY ${orderBy}
+    ${paginationSql}
+  `, queryParams);
+
+  for (const s of subjects) {
+    s.preview_media = await dbAll(
+      'SELECT id, type, original_url, thumb_url, caption FROM media WHERE subject_id = ? ORDER BY sort_order ASC, created_at DESC LIMIT 3',
+      [s.id]
+    );
+  }
+
+  res.json({
+    subjects,
+    total,
+    page: numPage,
+    limit: numLimit || subjects.length,
+    pages: numLimit > 0 ? Math.ceil(total / numLimit) : 1
+  });
+}));
+
+// ─── User Notifications (Admin Messages) Endpoints ───────────
+
+// GET /api/user/notifications - Get current user notifications & unread count
+router.get('/notifications', userAuth, asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+
+  const notifications = await dbAll(
+    'SELECT * FROM user_messages WHERE user_id = ? ORDER BY created_at DESC LIMIT 50',
+    [userId]
+  );
+
+  const countRow = await dbGet(
+    'SELECT COUNT(*) as unread_count FROM user_messages WHERE user_id = ? AND is_read = 0',
+    [userId]
+  );
+
+  res.json({
+    notifications,
+    unread_count: countRow ? countRow.unread_count : 0
+  });
+}));
+
+// PATCH /api/user/notifications/:id/read - Mark notification as read
+router.patch('/notifications/:id/read', userAuth, asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+  const notifId = req.params.id;
+
+  await dbRun(
+    'UPDATE user_messages SET is_read = 1 WHERE id = ? AND user_id = ?',
+    [notifId, userId]
+  );
+
+  const countRow = await dbGet(
+    'SELECT COUNT(*) as unread_count FROM user_messages WHERE user_id = ? AND is_read = 0',
+    [userId]
+  );
+
+  res.json({
+    success: true,
+    unread_count: countRow ? countRow.unread_count : 0
+  });
+}));
+
+// POST /api/user/notifications/read-all - Mark all user notifications as read
+router.post('/notifications/read-all', userAuth, asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+
+  await dbRun(
+    'UPDATE user_messages SET is_read = 1 WHERE user_id = ?',
+    [userId]
+  );
+
+  res.json({
+    success: true,
+    unread_count: 0
+  });
+}));
+
+// DELETE /api/user/notifications/:id - Delete a user notification
+router.delete('/notifications/:id', userAuth, asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+  const notifId = req.params.id;
+
+  const result = await dbRun(
+    'DELETE FROM user_messages WHERE id = ? AND user_id = ?',
+    [notifId, userId]
+  );
+
+  const countRow = await dbGet(
+    'SELECT COUNT(*) as unread_count FROM user_messages WHERE user_id = ? AND is_read = 0',
+    [userId]
+  );
+
+  res.json({
+    success: true,
+    deleted: result ? result.changes : 0,
+    unread_count: countRow ? countRow.unread_count : 0
+  });
+}));
+
+// DELETE /api/user/notifications/clear-read - Delete all read notifications for current user
+router.delete('/notifications/clear-read', userAuth, asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+
+  const result = await dbRun(
+    'DELETE FROM user_messages WHERE user_id = ? AND is_read = 1',
+    [userId]
+  );
+
+  const countRow = await dbGet(
+    'SELECT COUNT(*) as unread_count FROM user_messages WHERE user_id = ? AND is_read = 0',
+    [userId]
+  );
+
+  res.json({
+    success: true,
+    deleted: result ? result.changes : 0,
+    unread_count: countRow ? countRow.unread_count : 0
+  });
+}));
+
+module.exports = router;

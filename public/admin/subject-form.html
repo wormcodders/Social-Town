@@ -1,0 +1,2498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Profile Management — Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/admin/admin.css?v=2.4">
+  <style>
+    :root {
+      --surface-1: #ffffff;
+      --surface-2: #f8fafc;
+      --surface-3: #f1f5f9;
+    }
+
+    /* Subject Form Specific Styles */
+    .form-container {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 2rem;
+    }
+    
+    .page-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 2rem;
+    }
+    
+    .page-title {
+      font-size: 1.5rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+    
+    .back-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 0.875rem;
+      transition: all 200ms;
+    }
+    
+    .back-btn:hover {
+      background: var(--surface-3);
+      color: var(--text);
+    }
+    
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 0.25rem;
+      background: var(--surface-2);
+      padding: 0.25rem;
+      border-radius: 12px;
+      margin-bottom: 2rem;
+    }
+    
+    .tab {
+      flex: 1;
+      padding: 0.75rem 1.5rem;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 0.875rem;
+      font-weight: 500;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 200ms;
+    }
+    
+    .tab:hover {
+      color: var(--text);
+    }
+    
+    .tab.active {
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    }
+    
+    .tab-content {
+      display: none;
+    }
+    
+    .tab-content.active {
+      display: block;
+    }
+    
+    /* Form Styles */
+    .form-group {
+      margin-bottom: 1.5rem;
+    }
+    
+    .form-label {
+      display: block;
+      margin-bottom: 0.5rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--text);
+    }
+    
+    .form-input,
+    .form-textarea {
+      width: 100%;
+      padding: 0.75rem 1rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-1);
+      color: var(--text);
+      font-size: 0.9375rem;
+      font-family: inherit;
+      transition: all 200ms;
+    }
+    
+    .form-input:focus,
+    .form-textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-alpha);
+    }
+    
+    .form-textarea {
+      min-height: 120px;
+      resize: vertical;
+    }
+    
+    .form-hint {
+      margin-top: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+    
+    .form-checkbox {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      cursor: pointer;
+    }
+    
+    .form-checkbox input {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--primary);
+    }
+    
+    /* Avatar Preview & Container */
+    .avatar-preview-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      position: relative;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn-delete-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 4px 10px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: #ef4444;
+      background: #fef2f2;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 150ms ease;
+      line-height: 1.2;
+    }
+
+    .btn-delete-avatar:hover {
+      background: #ef4444;
+      color: #ffffff;
+      border-color: #ef4444;
+      transform: translateY(-1px);
+      box-shadow: 0 2px 6px rgba(239, 68, 68, 0.25);
+    }
+
+    .avatar-preview {
+      width: 120px;
+      height: 120px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 3px solid var(--border);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+    }
+    
+    .avatar-upload {
+      display: flex;
+      align-items: center;
+      gap: 1.5rem;
+      flex-wrap: wrap;
+    }
+
+    .avatar-section-card {
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .avatar-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .avatar-btn-row {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .btn-ai-fetch {
+      background: linear-gradient(135deg, #6366f1 0%, #ec4899 100%);
+      color: white;
+      border: none;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      box-shadow: 0 2px 8px rgba(99, 102, 241, 0.25);
+      transition: all 200ms;
+    }
+
+    .btn-ai-fetch:hover:not(:disabled) {
+      opacity: 0.92;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+    }
+
+    .btn-ai-fetch:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .ai-spinner {
+      animation: spin 1s linear infinite;
+    }
+
+    @keyframes spin {
+      100% { transform: rotate(360deg); }
+    }
+
+    .field-highlight {
+      animation: flashField 1.5s ease-out;
+    }
+
+    @keyframes flashField {
+      0% { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.3); }
+      100% { border-color: var(--border); box-shadow: none; }
+    }
+
+    .duplicate-warning-banner {
+      display: none;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 1rem 1.25rem;
+      border-radius: 8px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid #f59e0b;
+      color: #b45309;
+      margin-bottom: 1.5rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+    }
+
+    .duplicate-warning-banner svg {
+      flex-shrink: 0;
+      color: #d97706;
+    }
+
+    .uniqueness-score-container {
+      display: none;
+      align-items: center;
+      gap: 0.75rem;
+      margin-top: 0.75rem;
+      padding: 0.5rem 0.875rem;
+      background: rgba(99, 102, 241, 0.06);
+      border: 1px solid rgba(99, 102, 241, 0.2);
+      border-radius: 8px;
+      font-size: 0.8125rem;
+    }
+    .uniqueness-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 0.75rem;
+    }
+    .uniqueness-high {
+      background: rgba(16, 185, 129, 0.15);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+      color: #059669;
+    }
+    .uniqueness-med {
+      background: rgba(245, 158, 11, 0.15);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      color: #d97706;
+    }
+    .uniqueness-low {
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      color: #dc2626;
+    }
+    .uniqueness-details {
+      color: var(--text-secondary, #6b7280);
+      font-size: 0.8125rem;
+    }
+
+    .media-consistency-badge {
+      position: absolute;
+      top: 0.5rem;
+      right: 0.5rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      color: white;
+      z-index: 2;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+    }
+    .badge-match {
+      background: rgba(16, 185, 129, 0.9);
+    }
+    .badge-mismatch {
+      background: rgba(239, 68, 68, 0.9);
+    }
+    .badge-pending {
+      background: rgba(107, 114, 128, 0.85);
+    }
+
+    /* ─── Sidebar Profiles List ─────────────────────────────────── */
+    .sidebar-profiles-section {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: var(--space-3) var(--space-3);
+      overflow: hidden;
+    }
+
+    .sidebar-profiles-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.5rem 0.5rem 0.75rem 0.5rem;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 0.625rem;
+    }
+
+    .sidebar-section-title {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    .sidebar-add-profile-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--primary);
+      text-decoration: none;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(231, 76, 60, 0.08);
+      border: 1px solid rgba(231, 76, 60, 0.2);
+      transition: all 150ms;
+    }
+
+    .sidebar-add-profile-btn:hover,
+    .sidebar-add-profile-btn.active {
+      background: var(--primary);
+      color: #ffffff;
+      border-color: var(--primary);
+    }
+
+    .sidebar-profiles-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-right: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
+    }
+
+    .sidebar-profiles-list::-webkit-scrollbar {
+      width: 5px;
+    }
+
+    .sidebar-profiles-list::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 4px;
+    }
+
+    .sidebar-profiles-list::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    /* User Subgrouped Profiles List */
+    .sidebar-user-group {
+      flex-shrink: 0;
+      min-height: min-content;
+      margin-bottom: 6px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      overflow: hidden;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+      transition: all 180ms ease;
+    }
+
+    .sidebar-user-group.is-admin-group {
+      border-color: rgba(225, 48, 108, 0.28);
+    }
+
+    .sidebar-user-header {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      background: #f8fafc;
+      border: none;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      color: var(--text);
+      transition: background 150ms ease;
+      user-select: none;
+    }
+
+    .sidebar-user-header:hover {
+      background: #f1f5f9;
+    }
+
+    .sidebar-user-group.is-admin-group .sidebar-user-header {
+      background: #fff5f7;
+    }
+
+    .sidebar-user-group.is-admin-group .sidebar-user-header:hover {
+      background: #feecef;
+    }
+
+    .sidebar-user-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .sidebar-user-badge {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 0.6875rem;
+      font-weight: 700;
+      background: #e2e8f0;
+      color: #334155;
+    }
+
+    .sidebar-user-badge.admin-badge {
+      background: linear-gradient(135deg, #e1306c 0%, #c13584 100%);
+      color: #ffffff;
+    }
+
+    .sidebar-user-badge img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+    }
+
+    .sidebar-user-name {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sidebar-user-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .sidebar-user-count {
+      font-size: 0.6875rem;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 10px;
+      background: #e2e8f0;
+      color: #64748b;
+    }
+
+    .sidebar-user-group.is-admin-group .sidebar-user-count {
+      background: rgba(225, 48, 108, 0.15);
+      color: #e1306c;
+    }
+
+    .sidebar-user-chevron {
+      color: #94a3b8;
+      transition: transform 200ms ease;
+      width: 14px;
+      height: 14px;
+    }
+
+    .sidebar-user-group.open .sidebar-user-chevron {
+      transform: rotate(180deg);
+    }
+
+    .sidebar-user-dropdown {
+      display: none;
+      flex-direction: column;
+      gap: 3px;
+      padding: 4px;
+      background: #ffffff;
+      border-top: 1px solid rgba(226, 232, 240, 0.7);
+      max-height: 280px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
+    }
+
+    .sidebar-user-dropdown::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    .sidebar-user-dropdown::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 4px;
+    }
+
+    .sidebar-user-dropdown::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    .sidebar-user-group.open .sidebar-user-dropdown {
+      display: flex;
+    }
+
+    .sidebar-profile-item {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.4rem 0.5rem;
+      border-radius: 6px;
+      text-decoration: none;
+      color: var(--text);
+      transition: all 150ms ease-out;
+      border: 1px solid transparent;
+      background: transparent;
+    }
+
+    .sidebar-profile-item:hover {
+      background: #f8fafc;
+      color: var(--text);
+      border-color: #e2e8f0;
+      transform: translateX(2px);
+    }
+
+    .sidebar-profile-item.active {
+      background: rgba(231, 76, 60, 0.1);
+      color: var(--primary);
+      border-color: rgba(231, 76, 60, 0.35);
+      font-weight: 600;
+    }
+
+    .sidebar-profile-avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      object-fit: cover;
+      flex-shrink: 0;
+      border: 1.5px solid var(--border);
+    }
+
+    .sidebar-profile-avatar-fallback {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: #e2e8f0;
+      color: #475569;
+      font-size: 0.75rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .sidebar-profile-item.active .sidebar-profile-avatar {
+      border-color: var(--primary);
+    }
+
+    .sidebar-profile-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .sidebar-profile-name {
+      font-size: 0.875rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sidebar-profile-sub {
+      font-size: 0.6875rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sidebar-profile-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #10b981;
+      flex-shrink: 0;
+    }
+
+    .sidebar-profiles-loading,
+    .sidebar-empty-profiles {
+      padding: 1.5rem 0.75rem;
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    /* ─── Avatar Cropper & Position Drag Modal ─────────────────── */
+    .crop-modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.75);
+      backdrop-filter: blur(6px);
+      z-index: 10000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      animation: fadeIn 200ms ease-out;
+    }
+
+    .crop-modal-overlay.active {
+      display: flex;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    .crop-modal-content {
+      background: #ffffff !important;
+      border: 1px solid #cbd5e1;
+      border-radius: 16px;
+      width: 100%;
+      max-width: 490px;
+      padding: 1.5rem;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+      color: #0f172a !important;
+    }
+
+    .crop-modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid #e2e8f0;
+    }
+
+    .crop-modal-header h3 {
+      font-size: 1.125rem;
+      font-weight: 700;
+      color: #0f172a !important;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin: 0;
+    }
+
+    .crop-modal-header h3 svg {
+      color: var(--primary);
+    }
+
+    .crop-modal-close {
+      width: 32px;
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      color: #64748b;
+      cursor: pointer;
+      transition: all 150ms;
+    }
+
+    .crop-modal-close:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+      border-color: #cbd5e1;
+    }
+
+    .crop-viewport {
+      position: relative;
+      width: 100%;
+      height: 300px;
+      background: #090d16;
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
+      border: 1px solid #1e293b;
+    }
+
+    .crop-viewport:active {
+      cursor: grabbing;
+    }
+
+    .crop-image {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform-origin: center center;
+      pointer-events: none;
+      will-change: transform;
+      max-width: none;
+    }
+
+    /* Cutout circular mask */
+    .crop-mask {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(circle 120px at center, transparent 119px, rgba(9, 13, 22, 0.8) 120px);
+    }
+
+    .crop-circle-ring {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 240px;
+      height: 240px;
+      transform: translate(-50%, -50%);
+      border: 2px dashed rgba(255, 255, 255, 0.95);
+      border-radius: 50%;
+      pointer-events: none;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+    }
+
+    .crop-crosshair {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 240px;
+      height: 240px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+
+    .crop-crosshair::before {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 15%;
+      right: 15%;
+      height: 1px;
+      background: rgba(255, 255, 255, 0.35);
+    }
+
+    .crop-crosshair::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      top: 15%;
+      bottom: 15%;
+      width: 1px;
+      background: rgba(255, 255, 255, 0.35);
+    }
+
+    .crop-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .crop-hint-box {
+      font-size: 0.8125rem;
+      color: #334155 !important;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 0.625rem 0.875rem;
+      text-align: center;
+      line-height: 1.45;
+    }
+
+    .crop-hint-box strong {
+      color: #0f172a;
+    }
+
+    .crop-zoom-row {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+    }
+
+    .crop-zoom-label {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: #1e293b !important;
+    }
+
+    .crop-step-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #0f172a;
+      font-weight: 700;
+      font-size: 1rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 150ms;
+    }
+
+    .crop-step-btn:hover {
+      background: #e2e8f0;
+      border-color: #94a3b8;
+    }
+
+    .crop-zoom-slider {
+      flex: 1;
+      accent-color: var(--primary);
+      cursor: pointer;
+      height: 6px;
+    }
+
+    .crop-reset-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #334155;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      transition: all 150ms;
+      white-space: nowrap;
+    }
+
+    .crop-reset-btn:hover {
+      background: #e2e8f0;
+      color: #0f172a;
+      border-color: #94a3b8;
+    }
+
+    .crop-modal-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.75rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid #e2e8f0;
+    }
+
+    .crop-btn-cancel {
+      padding: 0.625rem 1.25rem;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      border: 1px solid #cbd5e1 !important;
+      background: #f8fafc !important;
+      color: #334155 !important;
+      cursor: pointer;
+      transition: all 150ms;
+    }
+
+    .crop-btn-cancel:hover {
+      background: #e2e8f0 !important;
+      color: #0f172a !important;
+      border-color: #94a3b8 !important;
+    }
+
+    .crop-btn-save {
+      padding: 0.625rem 1.25rem;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      border: none !important;
+      background: var(--primary) !important;
+      color: #ffffff !important;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      box-shadow: 0 2px 8px rgba(231, 76, 60, 0.35);
+      transition: all 150ms;
+    }
+
+    .crop-btn-save:hover {
+      background: var(--primary-hover) !important;
+      box-shadow: 0 4px 12px rgba(231, 76, 60, 0.45);
+      transform: translateY(-1px);
+    }
+
+    .crop-btn-save:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      transform: none;
+    }
+    
+    /* Media Upload */
+    .upload-zone {
+      border: 2px dashed var(--border);
+      border-radius: 12px;
+      padding: 3rem 2rem;
+      text-align: center;
+      cursor: pointer;
+      transition: all 200ms;
+      background: var(--surface-1);
+    }
+    
+    .upload-zone:hover,
+    .upload-zone.dragover {
+      border-color: var(--primary);
+      background: var(--primary-alpha);
+    }
+    
+    .upload-zone-icon {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 1rem;
+      color: var(--text-muted);
+    }
+    
+    .upload-zone-title {
+      font-size: 1rem;
+      font-weight: 500;
+      color: var(--text);
+      margin-bottom: 0.5rem;
+    }
+    
+    .upload-zone-hint {
+      font-size: 0.875rem;
+      color: var(--text-muted);
+    }
+    
+    .upload-zone input[type="file"] {
+      display: none;
+    }
+    
+    /* Progress Bar */
+    .upload-progress {
+      display: none;
+      margin-top: 1.5rem;
+    }
+    
+    .upload-progress.active {
+      display: block;
+    }
+    
+    .progress-bar {
+      height: 4px;
+      background: var(--surface-3);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    
+    .progress-fill {
+      height: 100%;
+      background: var(--primary);
+      border-radius: 2px;
+      transition: width 300ms;
+      width: 0%;
+    }
+    
+    .progress-text {
+      margin-top: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      text-align: center;
+    }
+    
+    /* Media Grid */
+    .media-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 1rem;
+      margin-top: 2rem;
+    }
+    
+    .media-item {
+      position: relative;
+      aspect-ratio: 1;
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--surface-2);
+    }
+    
+    .media-item img,
+    .media-item video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    
+    .media-item-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(0,0,0,0.5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      opacity: 0;
+      transition: opacity 200ms;
+    }
+    
+    .media-item:hover .media-item-overlay {
+      opacity: 1;
+    }
+    
+    .media-action {
+      width: 36px;
+      height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: var(--bg);
+      border: none;
+      cursor: pointer;
+      color: var(--text);
+      transition: all 200ms;
+    }
+    
+    .media-action:hover {
+      background: var(--primary);
+      color: white;
+    }
+    
+    .media-action.delete:hover {
+      background: var(--error);
+    }
+    
+    .media-caption-input {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      padding: 0.5rem;
+      background: rgba(0,0,0,0.7);
+      border: none;
+      color: white;
+      font-size: 0.75rem;
+      width: 100%;
+    }
+    
+    .media-caption-input:focus {
+      outline: none;
+      background: rgba(0,0,0,0.9);
+    }
+    
+    .media-type-badge {
+      position: absolute;
+      top: 0.5rem;
+      left: 0.5rem;
+      padding: 0.25rem 0.5rem;
+      background: rgba(0,0,0,0.7);
+      color: white;
+      font-size: 0.625rem;
+      text-transform: uppercase;
+      border-radius: 4px;
+    }
+    
+    /* Empty State */
+    .empty-state {
+      text-align: center;
+      padding: 3rem;
+      color: var(--text-muted);
+    }
+    
+    .empty-state-icon {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 1rem;
+      opacity: 0.5;
+    }
+    
+    /* Submit Button */
+    .form-actions {
+      display: flex;
+      gap: 1rem;
+      margin-top: 2rem;
+      padding-top: 2rem;
+      border-top: 1px solid var(--border);
+    }
+    
+    .btn {
+      padding: 0.75rem 1.5rem;
+      border-radius: 8px;
+      font-size: 0.9375rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 200ms;
+      border: none;
+    }
+    
+    .btn-primary {
+      background: var(--primary);
+      color: white;
+    }
+    
+    .btn-primary:hover {
+      background: var(--primary-dark);
+    }
+    
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    
+    .btn-secondary:hover {
+      background: var(--surface-3);
+    }
+    
+    /* Toast Notifications */
+    .toast-container {
+      position: fixed;
+      top: 24px;
+      right: 24px;
+      bottom: auto;
+      left: auto;
+      z-index: 99999;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 440px;
+      width: calc(100vw - 48px);
+      pointer-events: none;
+    }
+    
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 18px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      font-size: 0.9rem;
+      font-weight: 500;
+      opacity: 1;
+      transform: translateY(0);
+      transition: opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    
+    .toast.toast-enter {
+      opacity: 0;
+      transform: translateY(-16px) scale(0.96);
+    }
+
+    .toast.toast-visible {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    .toast.toast-exit {
+      opacity: 0;
+      transform: translateY(-14px) scale(0.94);
+      pointer-events: none;
+    }
+    
+    .toast-success {
+      background: #0a1f14;
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #f0fdf4;
+    }
+    
+    .toast-success .toast-icon {
+      color: #22c55e;
+      background: rgba(34, 197, 94, 0.16);
+    }
+    
+    .toast-error {
+      background: #250f14;
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #fef2f2;
+    }
+    
+    .toast-error .toast-icon {
+      color: #ef4444;
+      background: rgba(239, 68, 68, 0.16);
+    }
+
+    .toast-icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .toast-message {
+      flex: 1;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    .toast-close {
+      background: transparent;
+      border: none;
+      color: rgba(255, 255, 255, 0.6);
+      font-size: 22px;
+      line-height: 1;
+      width: 26px;
+      height: 26px;
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      margin-left: 6px;
+      flex-shrink: 0;
+      transition: all 0.15s ease;
+    }
+
+    .toast-close:hover {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      transform: scale(1.1);
+    }
+  </style>
+</head>
+<body>
+  <div class="admin-layout">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <a href="/admin/index.html" class="sidebar-header" style="text-decoration: none; color: inherit;" title="Back to Dashboard">
+        <div class="sidebar-logo">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <span class="sidebar-title">Admin</span>
+      </a>
+      
+      <div class="sidebar-profiles-section">
+        <div class="sidebar-profiles-header">
+          <span class="sidebar-section-title">Profiles</span>
+          <a href="/admin/subject-form.html" class="sidebar-add-profile-btn" id="sidebar-btn-new-profile" title="Add New Profile">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>New</span>
+          </a>
+        </div>
+        <div class="sidebar-profiles-list" id="sidebar-profiles-list">
+          <div class="sidebar-profiles-loading">Loading profiles...</div>
+        </div>
+      </div>
+      
+      <div class="sidebar-footer">
+        <div class="admin-info">
+          <span class="admin-name" id="admin-name">Admin</span>
+          <button class="btn-logout" onclick="logout()">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+              <polyline points="16,17 21,12 16,7"/>
+              <line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
+            Logout
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <div class="form-container">
+        <div class="page-header">
+          <h1 class="page-title" id="page-title">New Profile</h1>
+          <a href="/admin/index.html" class="back-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m15 18-6-6 6-6"/>
+            </svg>
+            Back to Dashboard
+          </a>
+        </div>
+
+        <!-- Tabs -->
+        <div class="tabs">
+          <button class="tab active" data-tab="details">Details</button>
+          <button class="tab" data-tab="media">Media</button>
+        </div>
+
+        <!-- Details Tab -->
+        <div class="tab-content active" id="tab-details">
+          <!-- Duplicate Profile Warning Banner -->
+          <div id="duplicate-warning-banner" class="duplicate-warning-banner">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+            <div id="duplicate-warning-text">Potential duplicate profile detected!</div>
+          </div>
+
+          <form id="subject-form">
+            <input type="hidden" id="subject-id" name="id">
+            <input type="hidden" id="avatar_url" name="avatar_url">
+            
+            <!-- Step 1: Upload Avatar (Prioritized at Top) -->
+            <div class="avatar-section-card">
+              <label class="form-label" style="font-size: 1rem; font-weight: 600; margin-bottom: 0.75rem;">
+                1. Upload Profile Avatar & Auto-Fill Details
+              </label>
+              <div class="avatar-upload">
+                <div class="avatar-preview-container">
+                  <button type="button" class="btn-delete-avatar" id="btn-delete-avatar" style="display: none;" title="Delete Avatar" onclick="deleteAvatar()">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                      <polyline points="3 6 5 6 21 6"/>
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                      <line x1="10" y1="11" x2="10" y2="17"/>
+                      <line x1="14" y1="11" x2="14" y2="17"/>
+                    </svg>
+                    <span>Delete</span>
+                  </button>
+                  <img id="avatar-preview" class="avatar-preview" src="/uploads/avatars/default.svg" alt="Avatar preview" crossorigin="anonymous" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+                </div>
+                <div class="avatar-actions">
+                  <div class="avatar-btn-row">
+                    <input type="file" id="avatar-input" accept="image/*" style="display:none">
+                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('avatar-input').click()">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px; vertical-align: -3px;">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                      </svg>
+                      Upload Avatar
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="btn-adjust-avatar" style="display: none;" onclick="openCropperOnCurrentAvatar()">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px; vertical-align: -3px;">
+                        <circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>
+                      </svg>
+                      Drag / Center Face
+                    </button>
+                    <button type="button" class="btn btn-ai-fetch" id="btn-fetch-details" disabled onclick="fetchDetailsWithAI()">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+                      </svg>
+                      <span>Fetch Details with AI</span>
+                    </button>
+                  </div>
+                  <p class="form-hint" id="avatar-hint">
+                    Upload an avatar first, then click <strong>Fetch Details with AI</strong> to automatically infer country, age, name, and stylized bio.
+                  </p>
+                  <div id="uniqueness-score-container" class="uniqueness-score-container">
+                    <span class="uniqueness-badge" id="uniqueness-score-badge">
+                      <span class="uniqueness-icon">✨</span>
+                      <span class="uniqueness-text" id="uniqueness-score-text">Uniqueness: 100%</span>
+                    </span>
+                    <span class="uniqueness-details" id="uniqueness-score-details"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 2: Profile Fields -->
+            <div class="form-group">
+              <label class="form-label" for="name">Name *</label>
+              <input type="text" id="name" name="name" class="form-input" required maxlength="100" placeholder="e.g. Camille Laurent">
+            </div>
+
+            <div class="form-row" style="display: flex; gap: 16px;">
+              <div class="form-group" style="flex: 1;">
+                <label class="form-label" for="country">Country</label>
+                <input type="text" id="country" name="country" class="form-input" placeholder="e.g. France, United States..." maxlength="100">
+              </div>
+              <div class="form-group" style="flex: 1;">
+                <label class="form-label" for="age">Age</label>
+                <input type="number" id="age" name="age" class="form-input" placeholder="e.g. 24" min="1" max="120">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="bio">Bio</label>
+              <textarea id="bio" name="bio" class="form-textarea" maxlength="500" placeholder="Brief description of her outfit, aesthetic, and glamour..."></textarea>
+              <p class="form-hint">Max 500 characters</p>
+            </div>
+
+            <div class="form-group">
+              <label class="form-checkbox">
+                <input type="checkbox" id="is-featured" name="is_featured">
+                <span>Featured on homepage</span>
+              </label>
+            </div>
+
+            <div class="form-group">
+              <label class="form-checkbox">
+                <input type="checkbox" id="is-active" name="is_active" checked>
+                <span>Active (visible to users)</span>
+              </label>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Save Changes</button>
+              <button type="button" class="btn btn-secondary" onclick="window.location.href='/admin/'">Cancel</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Media Tab -->
+        <div class="tab-content" id="tab-media">
+          <div class="upload-zone" id="upload-zone">
+            <svg class="upload-zone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17,8 12,3 7,8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            <p class="upload-zone-title">Drop files here or click to upload</p>
+            <p class="upload-zone-hint">Supports JPG, PNG, GIF, WebP, MP4, WebM. Max 20 files at once.</p>
+            <input type="file" id="file-input" multiple accept="image/*,video/*">
+          </div>
+
+          <div class="upload-progress" id="upload-progress">
+            <div class="progress-bar">
+              <div class="progress-fill" id="progress-fill"></div>
+            </div>
+            <p class="progress-text" id="progress-text">Uploading... 0%</p>
+          </div>
+
+          <div class="media-grid" id="media-grid">
+            <!-- Media items will be loaded here -->
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Avatar Cropper & Position Drag Modal -->
+  <div id="crop-modal" class="crop-modal-overlay">
+    <div class="crop-modal-content">
+      <div class="crop-modal-header">
+        <h3>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M6 2v14a2 2 0 0 0 2 2h14"/>
+            <path d="M18 22V8a2 2 0 0 0-2-2H2"/>
+          </svg>
+          Drag to Center Face
+        </h3>
+        <button type="button" class="crop-modal-close" onclick="closeCropper()" title="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Viewport with circular guide & crosshairs -->
+      <div class="crop-viewport" id="crop-viewport">
+        <img id="crop-image" class="crop-image" src="" alt="Avatar crop source">
+        <div class="crop-mask"></div>
+        <div class="crop-circle-ring"></div>
+        <div class="crop-crosshair"></div>
+      </div>
+
+      <!-- Controls -->
+      <div class="crop-controls">
+        <div class="crop-hint-box">
+          ✋ <strong>Drag the image</strong> to center the face inside the circle. Use the slider or mouse wheel to zoom.
+        </div>
+
+        <div class="crop-zoom-row">
+          <span class="crop-zoom-label">Zoom:</span>
+          <button type="button" class="crop-step-btn" onclick="adjustZoom(-0.2)" title="Zoom out">−</button>
+          <input type="range" id="crop-zoom" class="crop-zoom-slider" min="1" max="3.5" step="0.05" value="1">
+          <button type="button" class="crop-step-btn" onclick="adjustZoom(0.2)" title="Zoom in">+</button>
+          <button type="button" class="crop-reset-btn" onclick="resetCropPosition()" title="Reset Position">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+            </svg>
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <div class="crop-modal-actions">
+        <button type="button" class="crop-btn-cancel" onclick="closeCropper()">Cancel</button>
+        <button type="button" class="crop-btn-save" id="btn-save-crop" onclick="saveCroppedAvatar()">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+          Save & Center Avatar
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/admin/admin.js?v=2.1"></script>
+  <script>
+    // Subject Form State
+    const formState = {
+      subjectId: null,
+      media: []
+    };
+
+    // URL params
+    const urlParams = new URLSearchParams(window.location.search);
+    formState.subjectId = urlParams.get('id');
+
+    // Tab switching
+    document.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        tab.classList.add('active');
+        document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+        
+        if (tab.dataset.tab === 'media' && formState.subjectId) {
+          loadMedia();
+        }
+      });
+    });
+
+    // Load subject data
+    async function loadSubject() {
+      if (!formState.subjectId) return;
+      
+      try {
+        const data = await api(`/api/admin/subjects/${formState.subjectId}`);
+        const subject = data.subject;
+        
+        document.getElementById('subject-id').value = subject.id;
+        document.getElementById('name').value = subject.name;
+        document.getElementById('bio').value = subject.bio || '';
+        document.getElementById('country').value = subject.country || '';
+        document.getElementById('age').value = subject.age || '';
+        document.getElementById('is-featured').checked = subject.is_featured;
+        document.getElementById('is-active').checked = subject.is_active;
+        
+        if (subject.avatar_url) {
+          const preview = document.getElementById('avatar-preview');
+          preview.crossOrigin = 'anonymous';
+          preview.src = subject.avatar_url;
+          document.getElementById('avatar_url').value = subject.avatar_url;
+          const fetchBtn = document.getElementById('btn-fetch-details');
+          if (fetchBtn) fetchBtn.disabled = false;
+          const adjustBtn = document.getElementById('btn-adjust-avatar');
+          if (adjustBtn) adjustBtn.style.display = 'inline-flex';
+
+          const delBtn = document.getElementById('btn-delete-avatar');
+          if (delBtn) delBtn.style.display = 'inline-flex';
+        } else {
+          const delBtn = document.getElementById('btn-delete-avatar');
+          if (delBtn) delBtn.style.display = 'none';
+        }
+
+        // Show duplicate warning banner if detected
+        if (subject.duplicate_match_percent && subject.duplicate_match_percent >= 70) {
+          const banner = document.getElementById('duplicate-warning-banner');
+          const bannerText = document.getElementById('duplicate-warning-text');
+          if (banner && bannerText) {
+            banner.style.display = 'flex';
+            bannerText.innerHTML = `<strong>⚠️ Potential Duplicate Detected:</strong> Avatar has a <strong>${subject.duplicate_match_percent}% similarity</strong> match with Profile #${subject.duplicate_match_subject_id || 'another profile'}.`;
+          }
+        }
+
+        // Show Uniqueness Score badge
+        if (subject.uniqueness_score !== null && subject.uniqueness_score !== undefined) {
+          const uCont = document.getElementById('uniqueness-score-container');
+          const uBadge = document.getElementById('uniqueness-score-badge');
+          const uText = document.getElementById('uniqueness-score-text');
+          const uDetails = document.getElementById('uniqueness-score-details');
+          if (uCont && uBadge && uText) {
+            uCont.style.display = 'flex';
+            const score = subject.uniqueness_score;
+            uText.textContent = `Profile Uniqueness: ${score}%`;
+            if (score >= 70) {
+              uBadge.className = 'uniqueness-badge uniqueness-high';
+              uDetails.textContent = `Distinct face profile (${score}% unique across active avatars)`;
+            } else if (score >= 40) {
+              uBadge.className = 'uniqueness-badge uniqueness-med';
+              uDetails.textContent = `Moderate similarity (${Math.round((100 - score) * 10) / 10}% match with Profile #${subject.duplicate_match_subject_id || 'another'})`;
+            } else {
+              uBadge.className = 'uniqueness-badge uniqueness-low';
+              uDetails.textContent = `High similarity (${Math.round((100 - score) * 10) / 10}% match with Profile #${subject.duplicate_match_subject_id || 'another'})`;
+            }
+          }
+        }
+        
+        document.getElementById('page-title').textContent = 'Edit: ' + subject.name;
+      } catch (err) {
+        showToast('Failed to load subject: ' + err.message, 'error');
+      }
+    }
+
+    // Delete Avatar
+    async function deleteAvatar() {
+      const currentUrl = document.getElementById('avatar_url').value;
+      const preview = document.getElementById('avatar-preview');
+      if (!currentUrl && (!preview.src || preview.src.includes('default.svg'))) {
+        showToast('No avatar image to delete', 'info');
+        return;
+      }
+
+      if (!confirm('Are you sure you want to delete this avatar image?')) {
+        return;
+      }
+
+      try {
+        if (formState.subjectId) {
+          await api(`/api/admin/subjects/${formState.subjectId}/avatar`, {
+            method: 'DELETE'
+          });
+          showToast('Avatar image deleted successfully', 'success');
+        } else if (currentUrl) {
+          // If avatar was uploaded before subject was saved, delete from cloud/disk
+          await api('/api/admin/delete-avatar', {
+            method: 'POST',
+            body: JSON.stringify({ avatar_url: currentUrl })
+          });
+          showToast('Avatar image deleted successfully', 'success');
+        } else {
+          showToast('Avatar removed', 'info');
+        }
+
+        // Reset UI preview and inputs
+        preview.src = '/uploads/avatars/default.svg';
+        document.getElementById('avatar_url').value = '';
+
+        const delBtn = document.getElementById('btn-delete-avatar');
+        if (delBtn) delBtn.style.display = 'none';
+
+        const adjustBtn = document.getElementById('btn-adjust-avatar');
+        if (adjustBtn) adjustBtn.style.display = 'none';
+
+        const fetchBtn = document.getElementById('btn-fetch-details');
+        if (fetchBtn) fetchBtn.disabled = true;
+
+        const dupBanner = document.getElementById('duplicate-warning-banner');
+        if (dupBanner) dupBanner.style.display = 'none';
+
+        // Refresh sidebar so avatar updates there as well
+        if (typeof loadSidebarProfiles === 'function') {
+          loadSidebarProfiles();
+        }
+      } catch (err) {
+        console.error('Failed to delete avatar:', err);
+        showToast('Failed to delete avatar: ' + (err.message || 'Unknown error'), 'error');
+      }
+    }
+    window.deleteAvatar = deleteAvatar;
+
+    // AI Detail Fetching from Avatar
+    async function fetchDetailsWithAI() {
+      const avatarUrl = document.getElementById('avatar_url').value;
+      if (!avatarUrl) {
+        showToast('Please upload an avatar image first!', 'error');
+        return;
+      }
+
+      const btn = document.getElementById('btn-fetch-details');
+      const originalHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `
+        <svg class="ai-spinner" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10" stroke-opacity="0.25"/>
+          <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/>
+        </svg>
+        <span>Analyzing with AI...</span>
+      `;
+
+      try {
+        const result = await api('/api/admin/ai/analyze-avatar', {
+          method: 'POST',
+          body: JSON.stringify({ avatar_url: avatarUrl })
+        });
+
+        if (result.success && result.data) {
+          const { name, country, age, bio } = result.data;
+          
+          const nameInput = document.getElementById('name');
+          const countryInput = document.getElementById('country');
+          const ageInput = document.getElementById('age');
+          const bioInput = document.getElementById('bio');
+
+          if (name) nameInput.value = name;
+          if (country) countryInput.value = country;
+          if (age) ageInput.value = age;
+          if (bio) bioInput.value = bio;
+
+          // Flash highlight animation on auto-filled fields
+          [nameInput, countryInput, ageInput, bioInput].forEach(el => {
+            el.classList.remove('field-highlight');
+            void el.offsetWidth; // trigger reflow
+            el.classList.add('field-highlight');
+          });
+
+          showToast('Profile details generated by AI! Review and save.', 'success');
+        } else {
+          throw new Error(result.error || 'No details returned');
+        }
+      } catch (err) {
+        showToast('AI analysis failed: ' + err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = originalHtml;
+      }
+    }
+
+    // Save subject
+    document.getElementById('subject-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      
+      const data = {
+        name: document.getElementById('name').value,
+        bio: document.getElementById('bio').value,
+        avatar_url: document.getElementById('avatar_url').value || null,
+        country: document.getElementById('country').value || '',
+        age: document.getElementById('age').value ? parseInt(document.getElementById('age').value, 10) : null,
+        is_featured: document.getElementById('is-featured').checked,
+        is_active: document.getElementById('is-active').checked
+      };
+      
+      try {
+        const method = formState.subjectId ? 'PATCH' : 'POST';
+        const endpoint = formState.subjectId 
+          ? `/api/admin/subjects/${formState.subjectId}` 
+          : '/api/admin/subjects';
+        
+        const result = await api(endpoint, {
+          method,
+          body: JSON.stringify(data)
+        });
+        
+        if (!formState.subjectId) {
+          formState.subjectId = result.subject.id;
+          window.history.replaceState({}, '', `?id=${formState.subjectId}`);
+          document.getElementById('page-title').textContent = 'Edit: ' + result.subject.name;
+          // Enable media tab after creating new subject
+          document.querySelector('.tab[data-tab="media"]').disabled = false;
+          document.querySelector('.tab[data-tab="media"]').style.opacity = '1';
+        }
+        
+        showToast('Subject saved successfully!', 'success');
+        loadSidebarProfiles();
+      } catch (err) {
+        showToast('Failed to save: ' + err.message, 'error');
+      }
+    });
+
+    // ─── Avatar Cropper & Position Drag Implementation ──────────
+    const cropperState = {
+      active: false,
+      rawFile: null,
+      sourceUrl: null,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      baseScale: 1,
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+      isDragging: false,
+      startX: 0,
+      startY: 0,
+      initialOffsetX: 0,
+      initialOffsetY: 0
+    };
+
+    function initCropperEvents() {
+      const viewport = document.getElementById('crop-viewport');
+      const zoomSlider = document.getElementById('crop-zoom');
+
+      if (!viewport || !zoomSlider) return;
+
+      // Mouse drag handlers
+      viewport.addEventListener('mousedown', (e) => {
+        if (!cropperState.active) return;
+        cropperState.isDragging = true;
+        cropperState.startX = e.clientX;
+        cropperState.startY = e.clientY;
+        cropperState.initialOffsetX = cropperState.offsetX;
+        cropperState.initialOffsetY = cropperState.offsetY;
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!cropperState.isDragging) return;
+        const dx = e.clientX - cropperState.startX;
+        const dy = e.clientY - cropperState.startY;
+        cropperState.offsetX = cropperState.initialOffsetX + dx;
+        cropperState.offsetY = cropperState.initialOffsetY + dy;
+        applyCropTransform();
+      });
+
+      window.addEventListener('mouseup', () => {
+        cropperState.isDragging = false;
+      });
+
+      // Touch drag handlers for mobile / touchpads
+      viewport.addEventListener('touchstart', (e) => {
+        if (!cropperState.active || e.touches.length !== 1) return;
+        cropperState.isDragging = true;
+        cropperState.startX = e.touches[0].clientX;
+        cropperState.startY = e.touches[0].clientY;
+        cropperState.initialOffsetX = cropperState.offsetX;
+        cropperState.initialOffsetY = cropperState.offsetY;
+      }, { passive: true });
+
+      window.addEventListener('touchmove', (e) => {
+        if (!cropperState.isDragging || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - cropperState.startX;
+        const dy = e.touches[0].clientY - cropperState.startY;
+        cropperState.offsetX = cropperState.initialOffsetX + dx;
+        cropperState.offsetY = cropperState.initialOffsetY + dy;
+        applyCropTransform();
+      }, { passive: true });
+
+      window.addEventListener('touchend', () => {
+        cropperState.isDragging = false;
+      });
+
+      // Mouse wheel zoom
+      viewport.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.1 : -0.1;
+        adjustZoom(delta);
+      }, { passive: false });
+
+      // Zoom slider
+      zoomSlider.addEventListener('input', (e) => {
+        cropperState.zoom = parseFloat(e.target.value);
+        applyCropTransform();
+      });
+    }
+
+    function adjustZoom(delta) {
+      const zoomSlider = document.getElementById('crop-zoom');
+      let newZoom = Math.max(1, Math.min(3.5, cropperState.zoom + delta));
+      cropperState.zoom = Math.round(newZoom * 100) / 100;
+      if (zoomSlider) zoomSlider.value = cropperState.zoom;
+      applyCropTransform();
+    }
+
+    function resetCropPosition() {
+      cropperState.offsetX = 0;
+      cropperState.offsetY = 0;
+      cropperState.zoom = 1;
+      const zoomSlider = document.getElementById('crop-zoom');
+      if (zoomSlider) zoomSlider.value = 1;
+      applyCropTransform();
+    }
+
+    function applyCropTransform() {
+      const img = document.getElementById('crop-image');
+      if (!img) return;
+      const effectiveScale = cropperState.baseScale * cropperState.zoom;
+      img.style.transform = `translate(calc(-50% + ${cropperState.offsetX}px), calc(-50% + ${cropperState.offsetY}px)) scale(${effectiveScale})`;
+    }
+
+    function openCropperWithImage(imgSrc, originalFile = null) {
+      cropperState.rawFile = originalFile;
+      cropperState.sourceUrl = imgSrc;
+      const modal = document.getElementById('crop-modal');
+      const cropImg = document.getElementById('crop-image');
+      cropImg.crossOrigin = 'anonymous';
+
+      cropImg.onload = () => {
+        cropperState.naturalWidth = cropImg.naturalWidth;
+        cropperState.naturalHeight = cropImg.naturalHeight;
+
+        // Viewport circle diameter is 240px
+        const circleDiameter = 240;
+        // Base scale ensures image covers the entire 240px circle diameter
+        cropperState.baseScale = Math.max(
+          circleDiameter / cropperState.naturalWidth,
+          circleDiameter / cropperState.naturalHeight
+        );
+        resetCropPosition();
+        cropperState.active = true;
+        modal.classList.add('active');
+      };
+
+      cropImg.src = imgSrc;
+    }
+
+    function closeCropper() {
+      cropperState.active = false;
+      const modal = document.getElementById('crop-modal');
+      if (modal) modal.classList.remove('active');
+    }
+
+    function openCropperOnCurrentAvatar() {
+      const currentAvatarUrl = document.getElementById('avatar_url').value;
+      if (!currentAvatarUrl) return;
+      openCropperWithImage(currentAvatarUrl);
+    }
+
+    async function saveCroppedAvatar() {
+      const cropImg = document.getElementById('crop-image');
+      if (!cropImg || !cropImg.complete) return;
+
+      const saveBtn = document.getElementById('btn-save-crop');
+      const originalText = saveBtn.innerHTML;
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = `<span>Centering & Uploading...</span>`;
+
+      try {
+        const circleDiameter = 240;
+        const R = circleDiameter / 2; // 120
+        const S = cropperState.baseScale * cropperState.zoom;
+
+        // Source slice coordinates
+        const srcX = (cropperState.naturalWidth / 2) - ((R + cropperState.offsetX) / S);
+        const srcY = (cropperState.naturalHeight / 2) - ((R + cropperState.offsetY) / S);
+        const srcSize = circleDiameter / S;
+
+        // Render to high-resolution square canvas (400x400)
+        const outputSize = 400;
+        const canvas = document.createElement('canvas');
+        canvas.width = outputSize;
+        canvas.height = outputSize;
+        const ctx = canvas.getContext('2d');
+
+        ctx.drawImage(
+          cropImg,
+          srcX, srcY, srcSize, srcSize,
+          0, 0, outputSize, outputSize
+        );
+
+        // Convert canvas to Blob
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+        if (!blob) throw new Error('Failed to generate image from canvas');
+
+        const formData = new FormData();
+        formData.append('avatar', blob, 'avatar.jpg');
+
+        const token = (typeof state !== 'undefined' && state?.user?.token) || localStorage.getItem('admin_token') || localStorage.getItem('token');
+        const endpoint = formState.subjectId 
+          ? `/api/admin/subjects/${formState.subjectId}/avatar` 
+          : '/api/admin/upload-avatar';
+
+        const headers = {};
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+
+        const previousStandaloneAvatar = !formState.subjectId ? (document.getElementById('avatar_url')?.value || null) : null;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: formData
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || errData.message || 'Avatar upload failed');
+        }
+
+        const data = await res.json();
+        if (data.avatar_url) {
+          if (previousStandaloneAvatar && previousStandaloneAvatar !== data.avatar_url) {
+            api('/api/admin/delete-avatar', {
+              method: 'POST',
+              body: JSON.stringify({ avatar_url: previousStandaloneAvatar })
+            }).catch(err => console.warn('Failed to clean up old standalone avatar:', err));
+          }
+          const preview = document.getElementById('avatar-preview');
+          preview.crossOrigin = 'anonymous';
+          preview.src = data.avatar_url;
+          document.getElementById('avatar_url').value = data.avatar_url;
+
+          const fetchBtn = document.getElementById('btn-fetch-details');
+          if (fetchBtn) fetchBtn.disabled = false;
+
+          const adjustBtn = document.getElementById('btn-adjust-avatar');
+          if (adjustBtn) adjustBtn.style.display = 'inline-flex';
+
+          const delBtn = document.getElementById('btn-delete-avatar');
+          if (delBtn) delBtn.style.display = 'inline-flex';
+
+          closeCropper();
+          showToast('Avatar face centered & saved! Ready to fetch details.', 'success');
+        }
+      } catch (err) {
+        showToast('Failed to save centered avatar: ' + err.message, 'error');
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = originalText;
+      }
+    }
+
+    // Avatar file input listener -> triggers the Drag to Center modal
+    document.getElementById('avatar-input').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        openCropperWithImage(event.target.result, file);
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    });
+
+    // Upload zone drag & drop
+    const uploadZone = document.getElementById('upload-zone');
+    const fileInput = document.getElementById('file-input');
+
+    uploadZone.addEventListener('click', () => fileInput.click());
+    
+    uploadZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      uploadZone.classList.add('dragover');
+    });
+    
+    uploadZone.addEventListener('dragleave', () => {
+      uploadZone.classList.remove('dragover');
+    });
+    
+    uploadZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      uploadZone.classList.remove('dragover');
+      fileInput.files = e.dataTransfer.files;
+      if (fileInput.files.length > 0) {
+        uploadFiles(fileInput.files);
+      }
+    });
+    
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files.length > 0) {
+        uploadFiles(fileInput.files);
+      }
+    });
+
+    // Upload files
+    async function uploadFiles(files) {
+      if (!formState.subjectId) {
+        showToast('Please save the subject first!', 'error');
+        return;
+      }
+      
+      const progress = document.getElementById('upload-progress');
+      const progressFill = document.getElementById('progress-fill');
+      const progressText = document.getElementById('progress-text');
+      
+      progress.classList.add('active');
+      
+      const total = files.length;
+      let completed = 0;
+      
+      for (const file of files) {
+        const formData = new FormData();
+        formData.append('files', file);
+        
+        try {
+          const res = await fetch(`/api/admin/subjects/${formState.subjectId}/media`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${state.user.token}`
+            },
+            body: formData
+          });
+          
+          if (!res.ok) throw new Error('Upload failed');
+          
+          completed++;
+          const percent = Math.round((completed / total) * 100);
+          progressFill.style.width = percent + '%';
+          progressText.textContent = `Uploading... ${percent}%`;
+          
+        } catch (err) {
+          console.error('Upload error:', err);
+        }
+      }
+      
+      setTimeout(() => {
+        progress.classList.remove('active');
+        progressFill.style.width = '0%';
+        showToast(`${completed} file(s) uploaded!`, 'success');
+        loadMedia();
+        fileInput.value = '';
+      }, 500);
+    }
+
+    // Load media
+    async function loadMedia() {
+      if (!formState.subjectId) return;
+      
+      const grid = document.getElementById('media-grid');
+      
+      try {
+        const data = await api(`/api/admin/subjects/${formState.subjectId}/media`);
+        
+        if (data.media.length === 0) {
+          grid.innerHTML = `
+            <div class="empty-state">
+              <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <circle cx="8.5" cy="8.5" r="1.5"/>
+                <path d="m21 15-5-5L5 21"/>
+              </svg>
+              <p>No media yet. Upload some files above!</p>
+            </div>
+          `;
+          return;
+        }
+        
+        grid.innerHTML = data.media.map(item => {
+          let consistencyBadge = '';
+          if (item.face_match_percent !== null && item.face_match_percent !== undefined) {
+            const isMatch = item.face_match_percent >= 60;
+            consistencyBadge = `
+              <span class="media-consistency-badge ${isMatch ? 'badge-match' : 'badge-mismatch'}" title="Face match to profile avatar: ${item.face_match_percent}%">
+                ${isMatch ? '✓' : '⚠️'} ${item.face_match_percent}% match
+              </span>
+            `;
+          } else if (item.face_match_status === 'pending') {
+            consistencyBadge = `<span class="media-consistency-badge badge-pending">Analyzing face...</span>`;
+          }
+
+          return `
+          <div class="media-item" data-id="${item.id}">
+            ${item.type === 'video' 
+              ? `<video src="${item.original_url}" muted></video>`
+              : `<img src="${item.thumb_url || item.original_url}" alt="">`
+            }
+            <span class="media-type-badge">${item.type}</span>
+            ${consistencyBadge}
+            <div class="media-item-overlay">
+              <button class="media-action delete" onclick="deleteMedia(${item.id})" title="Delete">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+                  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                </svg>
+              </button>
+            </div>
+            <input type="text" class="media-caption-input" 
+              value="${item.caption || ''}" 
+              placeholder="Add caption..."
+              onchange="updateCaption(${item.id}, this.value)">
+          </div>
+          `;
+        }).join('');
+        
+      } catch (err) {
+        grid.innerHTML = '<p class="empty-state">Failed to load media</p>';
+      }
+    }
+
+    // Delete media
+    async function deleteMedia(id) {
+      if (!confirm('Delete this media?')) return;
+      
+      try {
+        await api(`/api/admin/media/${id}`, { method: 'DELETE' });
+        document.querySelector(`.media-item[data-id="${id}"]`)?.remove();
+        showToast('Media deleted', 'success');
+      } catch (err) {
+        showToast('Delete failed: ' + err.message, 'error');
+      }
+    }
+
+    // Update caption
+    async function updateCaption(id, caption) {
+      try {
+        await api(`/api/admin/media/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ caption })
+        });
+      } catch (err) {
+        showToast('Failed to update caption', 'error');
+      }
+    }
+
+    // Toast helper
+    function showToast(message, type = 'success', duration = 5000) {
+      if (['success', 'error', 'warning', 'info'].includes(message)) {
+        const tmp = message; message = type; type = tmp;
+      }
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      toast.className = `toast toast-${type} toast-enter`;
+      
+      const iconHtml = type === 'success' 
+        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+
+      toast.innerHTML = `
+        <span class="toast-icon">${iconHtml}</span>
+        <span class="toast-message">${escapeHtml(message)}</span>
+        <button type="button" class="toast-close" title="Dismiss notification" aria-label="Dismiss notification">&times;</button>
+      `;
+      container.appendChild(toast);
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          toast.classList.remove('toast-enter');
+          toast.classList.add('toast-visible');
+        });
+      });
+
+      let timerId = null;
+      let remainingMs = duration;
+      let startTime = Date.now();
+      let isDismissed = false;
+
+      const dismiss = () => {
+        if (isDismissed) return;
+        isDismissed = true;
+        clearTimeout(timerId);
+        toast.classList.remove('toast-visible');
+        toast.classList.add('toast-exit');
+        setTimeout(() => {
+          if (toast.parentNode) toast.remove();
+        }, 320);
+      };
+
+      const startTimer = () => {
+        startTime = Date.now();
+        timerId = setTimeout(dismiss, remainingMs);
+      };
+
+      const pauseTimer = () => {
+        clearTimeout(timerId);
+        const elapsed = Date.now() - startTime;
+        remainingMs = Math.max(500, remainingMs - elapsed);
+      };
+
+      toast.querySelector('.toast-close').addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismiss();
+      });
+
+      toast.addEventListener('mouseenter', pauseTimer);
+      toast.addEventListener('mouseleave', () => {
+        startTimer();
+      });
+
+      if (duration > 0) {
+        startTimer();
+      }
+
+      return toast;
+    }
+
+    // Safe HTML Escaper
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+    window.escapeHtml = escapeHtml;
+
+    // Toggle user group dropdown
+    function toggleSidebarGroup(groupKey) {
+      const groupEl = document.querySelector(`.sidebar-user-group[data-group-key="${groupKey}"]`);
+      if (groupEl) {
+        groupEl.classList.toggle('open');
+      }
+    }
+    window.toggleSidebarGroup = toggleSidebarGroup;
+
+    // Load profiles for sidebar, grouped by user with Admin at top
+    async function loadSidebarProfiles() {
+      const container = document.getElementById('sidebar-profiles-list');
+      if (!container) return;
+      try {
+        const data = await api('/api/admin/subjects?limit=250&sort=name&order=asc');
+        const subjects = data.subjects || [];
+        if (subjects.length === 0) {
+          container.innerHTML = '<div class="sidebar-empty-profiles">No profiles found</div>';
+          return;
+        }
+
+        // Group profiles: Admin (user_id is null/0) and other users
+        const adminSubjects = [];
+        const userGroupsMap = new Map(); // userId -> { userId, username, avatar_url, subjects: [] }
+
+        subjects.forEach(s => {
+          if (!s.user_id) {
+            adminSubjects.push(s);
+          } else {
+            const uid = String(s.user_id);
+            if (!userGroupsMap.has(uid)) {
+              userGroupsMap.set(uid, {
+                userId: s.user_id,
+                username: s.creator_username || `User #${s.user_id}`,
+                avatar_url: s.creator_avatar_url || '',
+                subjects: []
+              });
+            }
+            userGroupsMap.get(uid).subjects.push(s);
+          }
+        });
+
+        // Convert userGroupsMap to array and sort alphabetically by username
+        const userGroups = Array.from(userGroupsMap.values()).sort((a, b) => 
+          a.username.localeCompare(b.username, undefined, { sensitivity: 'base' })
+        );
+
+        // Find which group contains the currently edited profile (if any)
+        const currentSubId = formState.subjectId ? String(formState.subjectId) : null;
+        let activeGroupId = null;
+        if (currentSubId) {
+          if (adminSubjects.some(s => String(s.id) === currentSubId)) {
+            activeGroupId = 'admin';
+          } else {
+            for (const ug of userGroups) {
+              if (ug.subjects.some(s => String(s.id) === currentSubId)) {
+                activeGroupId = `user-${ug.userId}`;
+                break;
+              }
+            }
+          }
+        }
+
+        // Helper to render each profile item
+        const renderProfileItem = (s) => {
+          const isActive = String(s.id) === currentSubId;
+          const avatarHtml = s.avatar_url 
+            ? `<img src="${s.avatar_url}" alt="${escapeHtml(s.name)}" class="sidebar-profile-avatar" crossorigin="anonymous" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">`
+            : `<div class="sidebar-profile-avatar-fallback">${escapeHtml((s.name || '?').charAt(0).toUpperCase())}</div>`;
+          return `
+            <a href="/admin/subject-form.html?id=${s.id}" class="sidebar-profile-item ${isActive ? 'active' : ''}" title="${escapeHtml(s.name)}">
+              ${avatarHtml}
+              <div class="sidebar-profile-info">
+                <span class="sidebar-profile-name">${escapeHtml(s.name)}</span>
+                ${s.country ? `<span class="sidebar-profile-sub">${escapeHtml(s.country)}${s.age ? ', ' + s.age : ''}</span>` : ''}
+              </div>
+              ${s.is_active ? '<span class="sidebar-profile-dot" title="Active"></span>' : ''}
+            </a>
+          `;
+        };
+
+        let html = '';
+
+        // 1. ADMIN GROUP (Always first at the top of the list!)
+        const isAdminOpen = activeGroupId === 'admin' || activeGroupId === null || adminSubjects.length > 0;
+        html += `
+          <div class="sidebar-user-group is-admin-group ${isAdminOpen ? 'open' : ''}" data-group-key="admin">
+            <button type="button" class="sidebar-user-header" onclick="toggleSidebarGroup('admin')" title="Admin Profiles">
+              <div class="sidebar-user-left">
+                <div class="sidebar-user-badge admin-badge">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+                    <path d="M2 17l10 5 10-5"/>
+                    <path d="M2 12l10 5 10-5"/>
+                  </svg>
+                </div>
+                <span class="sidebar-user-name">Admin</span>
+              </div>
+              <div class="sidebar-user-right">
+                <span class="sidebar-user-count" title="${adminSubjects.length} profiles">${adminSubjects.length}</span>
+                <svg class="sidebar-user-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </div>
+            </button>
+            <div class="sidebar-user-dropdown" id="group-admin">
+              ${adminSubjects.length > 0 
+                ? adminSubjects.map(renderProfileItem).join('')
+                : '<div class="sidebar-empty-profiles" style="padding: 10px;">No admin profiles</div>'
+              }
+            </div>
+          </div>
+        `;
+
+        // 2. USER GROUPS
+        userGroups.forEach(ug => {
+          const groupKey = `user-${ug.userId}`;
+          const isUserOpen = activeGroupId === groupKey;
+          const userAvatarHtml = ug.avatar_url
+            ? `<img src="${ug.avatar_url}" alt="${escapeHtml(ug.username)}" onerror="this.onerror=null;this.parentElement.textContent='${escapeHtml(ug.username.charAt(0).toUpperCase())}'">`
+            : `<span>${escapeHtml(ug.username.charAt(0).toUpperCase())}</span>`;
+
+          html += `
+            <div class="sidebar-user-group ${isUserOpen ? 'open' : ''}" data-group-key="${groupKey}">
+              <button type="button" class="sidebar-user-header" onclick="toggleSidebarGroup('${groupKey}')" title="${escapeHtml(ug.username)}">
+                <div class="sidebar-user-left">
+                  <div class="sidebar-user-badge">
+                    ${userAvatarHtml}
+                  </div>
+                  <span class="sidebar-user-name">${escapeHtml(ug.username)}</span>
+                </div>
+                <div class="sidebar-user-right">
+                  <span class="sidebar-user-count" title="${ug.subjects.length} profiles">${ug.subjects.length}</span>
+                  <svg class="sidebar-user-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </div>
+              </button>
+              <div class="sidebar-user-dropdown" id="group-${groupKey}">
+                ${ug.subjects.map(renderProfileItem).join('')}
+              </div>
+            </div>
+          `;
+        });
+
+        container.innerHTML = html;
+
+        // Auto-scroll active profile into view smoothly if present
+        const activeItem = container.querySelector('.sidebar-profile-item.active');
+        if (activeItem) {
+          activeItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      } catch (err) {
+        console.error('Failed to load sidebar profiles:', err);
+        container.innerHTML = '<div class="sidebar-empty-profiles">Error loading profiles</div>';
+      }
+    }
+
+    // Init
+    initCropperEvents();
+    loadSidebarProfiles();
+    if (!formState.subjectId) {
+      document.getElementById('sidebar-btn-new-profile')?.classList.add('active');
+    }
+    if (formState.subjectId) {
+      loadSubject();
+    } else {
+      document.querySelector('.tab[data-tab="media"]').disabled = true;
+      document.querySelector('.tab[data-tab="media"]').style.opacity = '0.5';
+    }
+
+    // Auth check
+    if (!restoreSession()) {
+      window.location.href = '/admin/';
+    }
+  </script>
+</body>
+</html>

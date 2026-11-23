@@ -1,0 +1,16 @@
+# https://www.robotstxt.org/robotstxt.html
+User-agent: *
+Allow: /
+
+# Disallow admin routes
+Disallow: /admin/
+Disallow: /api/admin/
+
+# Disallow API endpoints (not useful for search engines)
+Disallow: /api/
+
+# Disallow user profile actions
+Disallow: /profile?edit=true
+
+# Sitemap location
+Sitemap: http://localhost:3000/sitemap.xml

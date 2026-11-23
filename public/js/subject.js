@@ -1,0 +1,1347 @@
+/**
+ * Subject Profile Page - Instagram Dashboard Style
+ * Three Tabs: Posts (Scrollable Feed), Photos (Grid), Videos (Grid)
+ * Top 50 Rank Badge & Dynamic Performance Highlights
+ */
+
+class SubjectProfile {
+  constructor() {
+    this.slug = null;
+    this.subject = null;
+    this.media = [];
+    this.activeTab = 'posts'; // Default tab: Posts (Scrollable Feed)
+    this.state = {
+      loading: true,
+      error: null
+    };
+  }
+
+  /**
+   * Initialize the profile page
+   */
+  async init() {
+    // Get slug from URL
+    const pathParts = window.location.pathname.split('/');
+    if ((pathParts[1] === 's' || pathParts[1] === 'profile') && pathParts[2]) {
+      this.slug = pathParts[2];
+    } else {
+      this.slug = document.querySelector('meta[name="subject-slug"]')?.content;
+    }
+
+    if (!this.slug) {
+      this.showError('Invalid profile URL');
+      return;
+    }
+
+    document.title = 'Loading... — MediaShare';
+
+    // Initialize auth state immediately so navbar reflects logged-in status
+    if (window.Auth) {
+      await Auth.init();
+      Auth.updateAuthUI();
+    }
+
+    // Load profile data
+    await this.load();
+
+    // Load UI settings (branding & footer text)
+    this.loadUISettings();
+
+    // Setup event listeners
+    this.setupEventListeners();
+
+    // Open media from URL if present
+    const urlParams = new URLSearchParams(window.location.search);
+    const mediaId = urlParams.get('media');
+    if (mediaId) {
+      setTimeout(() => this.openMedia(mediaId), 100);
+    }
+  }
+
+  /**
+   * Load UI settings (branding, theme, footer text)
+   */
+  async loadUISettings() {
+    try {
+      const cached = localStorage.getItem('ui_settings');
+      if (cached) {
+        this.applyUISettings(JSON.parse(cached));
+      }
+      const res = await fetch('/api/public/ui-settings');
+      if (res.ok) {
+        const data = await res.json();
+        if (data.settings) {
+          this.applyUISettings(data.settings);
+          try { localStorage.setItem('ui_settings', JSON.stringify(data.settings)); } catch (e) {}
+        }
+      }
+    } catch (err) {
+      console.warn('Could not load UI settings on profile page:', err);
+    }
+  }
+
+  applyUISettings(s) {
+    if (s.footer_text) {
+      const footerEl = document.getElementById('footer-text') || document.querySelector('.footer p');
+      if (footerEl) footerEl.textContent = s.footer_text;
+    }
+    if (s.app_name) {
+      const brandText = document.querySelector('.nav-brand');
+      if (brandText) {
+        const svg = brandText.querySelector('svg');
+        brandText.innerHTML = (svg ? svg.outerHTML : '') + ' ' + this.escapeHtml(s.app_name);
+      }
+    }
+    if (s.accent_color) {
+      document.documentElement.style.setProperty('--primary', s.accent_color);
+      document.documentElement.style.setProperty('--ig-accent-pink', s.accent_color);
+    }
+  }
+
+  /**
+   * Load subject profile data
+   */
+  async load() {
+    this.state.loading = true;
+    this.state.error = null;
+    this.showLoading();
+
+    try {
+      const response = await fetch(`/api/public/subjects/${this.slug}`, {
+        credentials: 'include'
+      });
+      
+      if (!response.ok) {
+        if (response.status === 404) {
+          throw new Error('Subject not found');
+        }
+        throw new Error('Failed to load profile');
+      }
+
+      const data = await response.json();
+      this.subject = data.subject;
+      this.media = data.media || [];
+
+      // Update page title
+      document.title = `${this.subject.name} — MediaShare`;
+
+      // Update page meta
+      this.updateMeta();
+
+      // Render profile
+      this.render();
+
+    } catch (error) {
+      console.error('Error loading subject:', error);
+      this.state.error = error.message;
+      this.showError(error.message);
+    }
+  }
+
+  /**
+   * Update meta tags for SEO
+   */
+  updateMeta() {
+    let ogTitle = document.querySelector('meta[property="og:title"]');
+    if (!ogTitle) {
+      ogTitle = document.createElement('meta');
+      ogTitle.setAttribute('property', 'og:title');
+      document.head.appendChild(ogTitle);
+    }
+    ogTitle.setAttribute('content', this.subject.name);
+
+    let ogDesc = document.querySelector('meta[property="og:description"]');
+    if (!ogDesc) {
+      ogDesc = document.createElement('meta');
+      ogDesc.setAttribute('property', 'og:description');
+      document.head.appendChild(ogDesc);
+    }
+    ogDesc.setAttribute('content', this.subject.bio || `${this.subject.name}'s profile on MediaShare`);
+
+    if (this.subject.avatar_url) {
+      let ogImage = document.querySelector('meta[property="og:image"]');
+      if (!ogImage) {
+        ogImage = document.createElement('meta');
+        ogImage.setAttribute('property', 'og:image');
+        document.head.appendChild(ogImage);
+      }
+      ogImage.setAttribute('content', this.subject.avatar_url);
+    }
+  }
+
+  /**
+   * Render the profile UI
+   */
+  render() {
+    this.renderHeader();
+    this.renderHighlights();
+    this.renderTabContent();
+    this.hideLoading();
+  }
+
+  /**
+   * Render profile header with Top 50 Rank Badge
+   */
+  renderHeader() {
+    const nameEl = document.getElementById('subject-name');
+    const nameTextEl = nameEl.querySelector('.name-text');
+    const bioEl = document.getElementById('subject-bio');
+    const avatarEl = document.getElementById('subject-avatar');
+    const placeholderEl = document.getElementById('avatar-placeholder');
+    const avatarRingEl = document.getElementById('avatar-ring');
+    const mediaCountEl = document.getElementById('media-count');
+    const followersCountEl = document.getElementById('followers-count');
+    const followBtn = document.getElementById('follow-btn');
+    const verifiedBadge = document.getElementById('verified-badge');
+    const rankBadgeEl = document.getElementById('profile-rank-badge');
+
+    // Set name
+    nameTextEl.textContent = this.subject.name || 'Unknown';
+
+    // Show verified badge
+    if (this.subject.is_featured) {
+      verifiedBadge.classList.remove('hidden');
+    }
+
+    // Set bio and demographic tags
+    if (this.subject.bio || this.subject.country) {
+      let bioHtml = this.escapeHtml(this.subject.bio || '');
+      if (this.subject.country || this.subject.age) {
+        const demoParts = [];
+        if (this.subject.country) demoParts.push(`📍 ${this.escapeHtml(this.subject.country)}`);
+        if (this.subject.age) demoParts.push(`🎂 ${this.subject.age} yrs`);
+        bioHtml = `<span style="display:inline-block; margin-bottom:4px; color:var(--ig-accent-blue); font-weight:500;">${demoParts.join(' · ')}</span><br>${bioHtml}`;
+      }
+      bioEl.innerHTML = bioHtml;
+      bioEl.classList.remove('hidden');
+    } else {
+      bioEl.classList.add('hidden');
+    }
+
+    // Set avatar
+    if (this.subject.avatar_url) {
+      avatarEl.src = this.subject.avatar_url;
+      avatarEl.alt = this.subject.name;
+      avatarEl.onerror = () => {
+        avatarEl.classList.add('hidden');
+        placeholderEl.classList.remove('hidden');
+      };
+      avatarEl.classList.remove('hidden');
+      placeholderEl.classList.add('hidden');
+      
+      if (this.subject.media_count > 0) {
+        avatarRingEl.classList.remove('no-stories');
+      } else {
+        avatarRingEl.classList.add('no-stories');
+      }
+    } else {
+      avatarEl.classList.add('hidden');
+      placeholderEl.classList.remove('hidden');
+      avatarRingEl.classList.add('no-stories');
+    }
+
+    // Set Profile Rank Badge (Sticky at Avatar Circle Edge at Top Right)
+    if (rankBadgeEl) {
+      const rank = this.subject.profile_rank;
+      if (rank && rank <= 50) {
+        let tierClass = 'rank-top50';
+        let icon = '🔥';
+        let rankLabel = `#${rank}`;
+
+        if (rank === 1) {
+          tierClass = 'rank-1';
+          icon = '👑';
+          rankLabel = '#1';
+        } else if (rank === 2) {
+          tierClass = 'rank-2';
+          icon = '🥈';
+          rankLabel = '#2';
+        } else if (rank === 3) {
+          tierClass = 'rank-3';
+          icon = '🥉';
+          rankLabel = '#3';
+        } else if (rank <= 10) {
+          tierClass = 'rank-top10';
+          icon = '⭐';
+          rankLabel = `#${rank}`;
+        }
+
+        rankBadgeEl.className = `profile-rank-badge ${tierClass}`;
+        rankBadgeEl.innerHTML = `<span class="rank-icon">${icon}</span> <span class="rank-num">${rankLabel}</span>`;
+        rankBadgeEl.title = `Rank ${rankLabel} Top Creator (${this.subject.total_engagement || 0} Total Engagements)`;
+        rankBadgeEl.classList.remove('hidden');
+      } else {
+        rankBadgeEl.classList.add('hidden');
+      }
+    }
+
+    // Set counts (Instagram style: posts and followers only)
+    mediaCountEl.textContent = this.formatCount(this.subject.media_count || 0);
+    followersCountEl.textContent = this.formatCount(this.subject.follower_count || 0);
+
+    // Setup follow button
+    if (followBtn) {
+      const isFollowing = this.subject.is_following || false;
+      followBtn.textContent = isFollowing ? 'Following' : 'Follow';
+      followBtn.classList.toggle('following', isFollowing);
+      
+      const newFollowBtn = followBtn.cloneNode(true);
+      followBtn.parentNode.replaceChild(newFollowBtn, followBtn);
+      
+      newFollowBtn.addEventListener('click', async () => {
+        await this.toggleFollow();
+      });
+    }
+  }
+
+  /**
+   * Render dynamic story highlights (Most Liked, Most Commented, Most Shared)
+   */
+  renderHighlights() {
+    const highlightsRow = document.getElementById('highlights-row');
+    if (!highlightsRow) return;
+
+    let highlights = this.subject.highlights;
+
+    // Fallback if not returned by server
+    if (!highlights || !highlights.length) {
+      const sortedByLikes = [...this.media].sort((a, b) => (b.like_count || 0) - (a.like_count || 0));
+      const sortedByComments = [...this.media].sort((a, b) => (b.comment_count || 0) - (a.comment_count || 0));
+      const sortedByShares = [...this.media].sort((a, b) => (b.share_count || 0) - (a.share_count || 0));
+
+      highlights = [];
+      if (sortedByLikes.length > 0) {
+        highlights.push({
+          name: 'Most Liked',
+          badge: '🔥',
+          count: sortedByLikes[0].like_count || 0,
+          media_id: sortedByLikes[0].id,
+          thumb_url: sortedByLikes[0].thumb_url || sortedByLikes[0].thumbnail_url || sortedByLikes[0].url
+        });
+      }
+      if (sortedByComments.length > 0) {
+        let item = sortedByComments.find(m => m.id !== highlights[0]?.media_id && (m.comment_count || 0) > 0) || sortedByComments[0];
+        highlights.push({
+          name: 'Most Commented',
+          badge: '💬',
+          count: item.comment_count || 0,
+          media_id: item.id,
+          thumb_url: item.thumb_url || item.thumbnail_url || item.url
+        });
+      }
+      if (sortedByShares.length > 0) {
+        let item = sortedByShares.find(m => m.id !== highlights[0]?.media_id && m.id !== highlights[1]?.media_id && (m.share_count || 0) > 0) || sortedByShares[0];
+        highlights.push({
+          name: 'Most Shared',
+          badge: '↗️',
+          count: item.share_count || 0,
+          media_id: item.id,
+          thumb_url: item.thumb_url || item.thumbnail_url || item.url
+        });
+      }
+      if (this.media.length > 0) {
+        const sortedByNew = [...this.media].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        highlights.push({
+          name: 'New',
+          badge: '✨',
+          count: 'Latest',
+          media_id: sortedByNew[0].id,
+          thumb_url: sortedByNew[0].thumb_url || sortedByNew[0].thumbnail_url || sortedByNew[0].url
+        });
+      }
+    }
+
+    if (!highlights.length) {
+      document.querySelector('.ig-highlights-section')?.classList.add('hidden');
+      return;
+    }
+
+    document.querySelector('.ig-highlights-section')?.classList.remove('hidden');
+
+    const highlightsHTML = highlights.map(h => `
+      <div class="ig-highlight" data-media-id="${h.media_id}" title="Click to view ${this.escapeHtml(h.name)}">
+        <div class="ig-highlight-ring">
+          <div class="ig-highlight-cover">
+            <img src="${h.thumb_url || '/uploads/avatars/default.svg'}" alt="${this.escapeHtml(h.name)}" onerror="this.src='/uploads/avatars/default.svg'" draggable="false">
+          </div>
+          <span class="ig-highlight-badge">${h.badge}</span>
+        </div>
+        <span class="ig-highlight-name">${this.escapeHtml(h.name)}</span>
+        <span class="ig-highlight-stat">${h.badge} ${typeof h.count === 'number' ? this.formatCount(h.count) : h.count}</span>
+      </div>
+    `).join('');
+
+    highlightsRow.innerHTML = highlightsHTML;
+
+    // Clicking highlight opens that media in Lightbox
+    highlightsRow.querySelectorAll('.ig-highlight').forEach(h => {
+      h.addEventListener('click', () => {
+        const mediaId = h.dataset.mediaId;
+        if (mediaId) {
+          this.openMedia(mediaId);
+        }
+      });
+    });
+  }
+
+  /**
+   * Render Tab Content (Posts feed, Photos grid, Videos grid)
+   */
+  renderTabContent() {
+    const feedEl = document.getElementById('posts-feed');
+    const gridEl = document.getElementById('media-grid');
+    const emptyEl = document.getElementById('empty-state');
+    const emptyTitle = document.getElementById('empty-title');
+    const emptyDesc = document.getElementById('empty-desc');
+
+    if (this.activeTab === 'posts') {
+      gridEl.classList.add('hidden');
+      feedEl.classList.remove('hidden');
+      this.renderPostsFeed();
+    } else if (this.activeTab === 'photos') {
+      feedEl.classList.add('hidden');
+      gridEl.classList.remove('hidden');
+      const photos = this.media.filter(m => m.type !== 'video' && !/\.(mp4|webm|mov)$/i.test(m.url || m.original_url || ''));
+      if (photos.length === 0) {
+        gridEl.innerHTML = '';
+        emptyTitle.textContent = 'No photos yet';
+        emptyDesc.textContent = `${this.subject.name} has not uploaded any photos yet`;
+        emptyEl.classList.remove('hidden');
+      } else {
+        emptyEl.classList.add('hidden');
+        this.renderTileGrid(photos);
+      }
+    } else if (this.activeTab === 'videos') {
+      feedEl.classList.add('hidden');
+      gridEl.classList.remove('hidden');
+      const videos = this.media.filter(m => m.type === 'video' || /\.(mp4|webm|mov)$/i.test(m.url || m.original_url || ''));
+      if (videos.length === 0) {
+        gridEl.innerHTML = '';
+        emptyTitle.textContent = 'No videos yet';
+        emptyDesc.textContent = `${this.subject.name} has not uploaded any videos yet`;
+        emptyEl.classList.remove('hidden');
+      } else {
+        emptyEl.classList.add('hidden');
+        this.renderTileGrid(videos);
+      }
+    }
+  }
+
+  /**
+   * Render Scrollable Feed (Posts tab - Instagram Style)
+   */
+  renderPostsFeed() {
+    const feedEl = document.getElementById('posts-feed');
+    const emptyEl = document.getElementById('empty-state');
+
+    if (this.media.length === 0) {
+      feedEl.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+
+    const feedHTML = this.media.map((item, index) => this.renderFeedCard(item, index)).join('');
+    feedEl.innerHTML = feedHTML;
+
+    // Bind feed card interactions
+    feedEl.querySelectorAll('.ig-feed-card').forEach(card => {
+      const mediaId = card.dataset.id;
+      const mediaWrap = card.querySelector('.feed-media-wrap');
+      const likeBtn = card.querySelector('.feed-like-btn');
+      const commentBtn = card.querySelector('.feed-comment-btn');
+      const shareBtn = card.querySelector('.feed-share-btn');
+      const viewCommentsBtn = card.querySelector('.feed-view-comments-btn');
+      const commentInput = card.querySelector('.feed-comment-input');
+      const commentForm = card.querySelector('.feed-comment-form');
+      const quickEmojis = card.querySelectorAll('.quick-emoji-btn');
+      const heartBurst = card.querySelector('.heart-burst');
+
+      // Video Play / Pause interaction
+      const video = card.querySelector('.feed-video');
+      const playOverlay = card.querySelector('.feed-video-play-overlay');
+
+      if (video && playOverlay) {
+        const togglePlay = (e) => {
+          if (e) {
+            e.stopPropagation();
+          }
+          // If video was deferred lazy, load its src immediately upon clicking play
+          if (!video.src && video.dataset.src) {
+            this.loadLazyElement(video, mediaWrap);
+          }
+          if (video.paused) {
+            video.play().catch(err => console.log('Video play prevented:', err));
+          } else {
+            video.pause();
+          }
+        };
+
+        playOverlay.addEventListener('click', togglePlay);
+        video.addEventListener('click', togglePlay);
+
+        video.addEventListener('play', () => {
+          playOverlay.classList.add('hidden');
+        });
+
+        video.addEventListener('pause', () => {
+          playOverlay.classList.remove('hidden');
+        });
+
+        video.addEventListener('ended', () => {
+          playOverlay.classList.remove('hidden');
+        });
+      }
+
+      // Double-click on media to like with burst
+      mediaWrap?.addEventListener('dblclick', (e) => {
+        if (e.target.tagName !== 'BUTTON') {
+          this.toggleFeedLike(mediaId, likeBtn, heartBurst);
+        }
+      });
+
+      // Like button click
+      likeBtn?.addEventListener('click', () => {
+        this.toggleFeedLike(mediaId, likeBtn, heartBurst);
+      });
+
+      // Comment button click -> focus input
+      commentBtn?.addEventListener('click', () => {
+        commentInput?.focus();
+        commentInput?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+
+      // Share button click
+      shareBtn?.addEventListener('click', () => {
+        this.triggerShareModal(mediaId);
+      });
+
+      // View all comments click -> opens lightbox
+      viewCommentsBtn?.addEventListener('click', () => {
+        this.openMedia(mediaId);
+      });
+
+      // Quick Emoji reactions
+      quickEmojis.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const emoji = btn.dataset.emoji;
+          if (emoji) {
+            this.submitFeedComment(mediaId, emoji, card);
+          }
+        });
+      });
+
+      // Inline comment submission
+      commentForm?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = commentInput.value.trim();
+        if (text) {
+          this.submitFeedComment(mediaId, text, card);
+          commentInput.value = '';
+        }
+      });
+    });
+
+    // Initialize auto-pause on scroll & mutual exclusion
+    this.setupVideoScrollObserver();
+    this.setupSingleVideoPlayback();
+    // Initialize Instagram-style lazy loading for media
+    this.setupFeedLazyLoading();
+  }
+
+  /**
+   * Render single Instagram feed card
+   */
+  renderFeedCard(item, index = 0) {
+    const isVideo = item.type === 'video' || /\.(mp4|webm|mov)$/i.test(item.url || item.original_url || '');
+    const mediaUrl = item.original_url || item.url || item.thumb_url || '';
+    const posterUrl = (item.thumb_url && !/\.(mp4|webm|mov)$/i.test(item.thumb_url)) ? item.thumb_url : (item.thumbnail_url || '');
+    const posterAttr = posterUrl ? `poster="${posterUrl}"` : '';
+    const titleText = item.title || item.caption || '';
+    const avatarSrc = this.subject.avatar_url || '/uploads/avatars/default.svg';
+
+    // Instagram Lazy Loading algorithm:
+    // First 2 posts visible in viewport load immediately; all subsequent posts defer media network requests until scrolled near.
+    const isImmediate = index < 2;
+
+    let mediaHTML = '';
+    if (isVideo) {
+      if (isImmediate) {
+        mediaHTML = `
+          <video src="${mediaUrl}" ${posterAttr} class="feed-video loaded" playsinline preload="metadata" loop controls controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture oncontextmenu="return false;" draggable="false"></video>
+          <div class="feed-video-play-overlay" title="Play Video">
+            <div class="video-play-circle"><i class="fas fa-play"></i></div>
+          </div>
+        `;
+      } else {
+        mediaHTML = `
+          <div class="media-placeholder-shimmer"><i class="fas fa-film"></i></div>
+          <video data-src="${mediaUrl}" ${posterAttr} class="feed-video lazy-media" playsinline preload="none" loop controls controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture oncontextmenu="return false;" draggable="false"></video>
+          <div class="feed-video-play-overlay" title="Play Video">
+            <div class="video-play-circle"><i class="fas fa-play"></i></div>
+          </div>
+        `;
+      }
+    } else {
+      if (isImmediate) {
+        mediaHTML = `
+          <img src="${mediaUrl}" alt="${this.escapeHtml(titleText) || 'Post'}" class="feed-image loaded" draggable="false" oncontextmenu="return false;" />
+        `;
+      } else {
+        mediaHTML = `
+          <div class="media-placeholder-shimmer"><i class="fas fa-image"></i></div>
+          <img data-src="${mediaUrl}" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E" alt="${this.escapeHtml(titleText) || 'Post'}" class="feed-image lazy-media" draggable="false" oncontextmenu="return false;" />
+        `;
+      }
+    }
+
+    return `
+      <article class="ig-feed-card protected-media" data-id="${item.id}">
+        <!-- Card Header -->
+        <header class="feed-card-header">
+          <div class="feed-author-info">
+            <div class="feed-avatar-wrap">
+              <img src="${avatarSrc}" alt="${this.escapeHtml(this.subject.name)}" class="feed-author-avatar" draggable="false" />
+            </div>
+            <div class="feed-author-meta">
+              <div class="feed-author-name-row">
+                <a href="/profile/${this.subject.slug}" class="feed-author-name">${this.escapeHtml(this.subject.name)}</a>
+                ${this.subject.is_featured ? '<i class="fas fa-check-circle verified-badge" title="Verified"></i>' : ''}
+                <span class="feed-dot">·</span>
+                <span class="feed-time">${this.formatTimeAgo(item.created_at)}</span>
+              </div>
+              ${this.subject.country ? `<span class="feed-location">📍 ${this.escapeHtml(this.subject.country)}</span>` : ''}
+            </div>
+          </div>
+          <button class="feed-more-btn" aria-label="More options" onclick="Subject.openMedia(${item.id})"><i class="fas fa-ellipsis-h"></i></button>
+        </header>
+
+        <!-- Media Container -->
+        <div class="feed-media-wrap protected-media ${isVideo ? 'has-feed-video' : ''} ${isImmediate ? 'media-loaded' : ''}">
+          ${mediaHTML}
+          <div class="media-shield"></div>
+          <div class="heart-burst"></div>
+        </div>
+
+        <!-- Action Bar -->
+        <div class="feed-actions-bar">
+          <div class="feed-actions-left">
+            <button class="feed-action-btn feed-like-btn ${item.is_liked ? 'liked' : ''}" data-id="${item.id}" aria-label="Like">
+              <span class="fire-icon ${item.is_liked ? 'active' : ''}">🔥</span>
+              <span class="action-count">${item.like_count || 0}</span>
+            </button>
+            <button class="feed-action-btn feed-comment-btn" data-id="${item.id}" aria-label="Comment">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span class="action-count">${item.comment_count || 0}</span>
+            </button>
+            <button class="feed-action-btn feed-share-btn" data-id="${item.id}" aria-label="Share">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="22" y1="2" x2="11" y2="13"></line>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+              </svg>
+              <span class="action-count">${item.share_count || 0}</span>
+            </button>
+          </div>
+          <div class="feed-views-stat">
+            <span>👁️ ${item.view_count || 1} views</span>
+          </div>
+        </div>
+
+        <!-- Details & Captions -->
+        <div class="feed-details">
+          <div class="feed-likes-summary">
+            🔥 <strong>${item.like_count || 0}</strong> likes
+          </div>
+          ${titleText ? `
+            <div class="feed-caption-row">
+              <span class="caption-username">${this.escapeHtml(this.subject.name)}</span>
+              <span class="caption-text">${this.escapeHtml(titleText)}</span>
+            </div>
+          ` : ''}
+
+          <!-- Comments Preview (At most 3 recent comments) -->
+          ${item.comment_count > 0 ? `
+            ${item.comment_count > 3 ? `
+              <button class="feed-view-comments-btn" data-id="${item.id}">
+                View all ${item.comment_count} comments
+              </button>
+            ` : ''}
+            <div class="feed-comments-preview" id="feed-comments-preview-${item.id}">
+              ${(item.recent_comments || []).slice(0, 3).map(c => `
+                <div class="feed-comment-row">
+                  <img src="${c.avatar_url || '/uploads/avatars/default.svg'}" alt="${this.escapeHtml(c.username || 'Viewer')}" class="comment-avatar" />
+                  <span class="comment-author">${this.escapeHtml(c.username || 'Viewer')}</span>
+                  <span class="comment-text">${this.escapeHtml(c.text || c.content || '')}</span>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- Quick Reactions & Inline Comment -->
+        <div class="feed-card-footer">
+          <div class="feed-quick-emojis" data-id="${item.id}" title="1-tap quick reactions">
+            <button type="button" class="quick-emoji-btn" data-emoji="🔥">🔥</button>
+            <button type="button" class="quick-emoji-btn" data-emoji="❤️">❤️</button>
+            <button type="button" class="quick-emoji-btn" data-emoji="😍">😍</button>
+            <button type="button" class="quick-emoji-btn" data-emoji="👏">👏</button>
+            <button type="button" class="quick-emoji-btn" data-emoji="🚀">🚀</button>
+          </div>
+          <form class="feed-comment-form" data-id="${item.id}">
+            <input type="text" class="feed-comment-input" placeholder="Add a comment..." required />
+            <button type="submit" class="feed-comment-submit" aria-label="Submit comment">➡️</button>
+          </form>
+        </div>
+      </article>
+    `;
+  }
+
+  /**
+   * Render 3-column tile grid (for Photos and Videos tabs)
+   */
+  renderTileGrid(items) {
+    const gridEl = document.getElementById('media-grid');
+    gridEl.innerHTML = items.map((item, index) => this.renderTile(item, index)).join('');
+    this.setupLazyLoading();
+    this.setupHoverInteractions();
+  }
+
+  /**
+   * Render a single media tile (Photos & Videos tabs)
+   */
+  renderTile(item, index) {
+    const isVideo = item.type === 'video' || /\.(mp4|webm|mov)$/i.test(item.url || item.original_url || '');
+    let thumbUrl = item.thumb_url || item.thumbnail_url || '';
+    if (!thumbUrl || (isVideo && /\.(mp4|webm|mov)$/i.test(thumbUrl))) {
+      thumbUrl = item.original_url || item.url || '';
+    }
+    const isVideoFile = /\.(mp4|webm|mov)$/i.test(thumbUrl);
+    const placeholderColor = this.getPlaceholderColor(index);
+    const titleText = item.title || item.caption || '';
+
+    const isImmediate = index < 6;
+
+    let mediaContent = '';
+    if (isVideo && isVideoFile) {
+      mediaContent = `<video src="${thumbUrl}#t=0.001" preload="metadata" muted playsinline class="ig-tile-image loaded" style="object-fit:cover; width:100%; height:100%; pointer-events:none;"></video>`;
+    } else {
+      mediaContent = isImmediate ? `
+        <img 
+          src="${thumbUrl}" 
+          alt="${this.escapeHtml(titleText) || 'Media content'}" 
+          class="ig-tile-image loaded"
+          draggable="false"
+          onload="this.classList.add('loaded')"
+          onerror="console.error('Tile load error:', this.src); this.parentElement.classList.add('img-error')"
+        >
+      ` : `
+        <img 
+          data-src="${thumbUrl}" 
+          src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E"
+          alt="${this.escapeHtml(titleText) || 'Media content'}" 
+          class="ig-tile-image lazy-tile"
+          draggable="false"
+          onerror="console.error('Tile load error:', this.src); this.parentElement.classList.add('img-error')"
+        >
+      `;
+    }
+
+    return `
+      <article class="ig-media-tile protected-media" data-id="${item.id}" data-type="${item.type}" tabindex="0" role="button" aria-label="View ${this.escapeHtml(titleText) || 'media'}" style="animation-delay: ${index * 0.04}s">
+        <div class="ig-tile-media" style="background-color: ${placeholderColor}">
+          ${mediaContent}
+          <div class="media-shield"></div>
+          ${isVideo ? `
+            <div class="ig-video-indicator">
+              <i class="fas fa-play"></i>
+            </div>
+          ` : ''}
+          <div class="ig-tile-overlay">
+            <div class="ig-tile-overlay-content">
+              ${titleText ? `<div class="ig-tile-title">${this.escapeHtml(titleText)}</div>` : ''}
+              <div class="ig-tile-stats">
+                <span class="ig-tile-stat" title="Likes"><span class="stat-icon">🔥</span> <span class="stat-val">${this.formatCount(item.like_count || 0)}</span></span>
+                <span class="ig-tile-stat" title="Views"><span class="stat-icon">👁️</span> <span class="stat-val">${this.formatCount(item.view_count || 0)}</span></span>
+                <span class="ig-tile-stat" title="Comments"><span class="stat-icon">💬</span> <span class="stat-val">${this.formatCount(item.comment_count || 0)}</span></span>
+                <span class="ig-tile-stat" title="Shares"><span class="stat-icon">↗️</span> <span class="stat-val">${this.formatCount(item.share_count || 0)}</span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  /**
+   * Toggle like on feed post
+   */
+  async toggleFeedLike(mediaId, btnEl, heartBurstEl) {
+    const item = this.media.find(m => m.id == mediaId);
+    if (!item) return;
+
+    const isLiked = btnEl ? btnEl.classList.contains('liked') : item.is_liked;
+    const newLiked = !isLiked;
+
+    // Optimistic UI updates
+    item.is_liked = newLiked;
+    item.like_count = newLiked ? (item.like_count || 0) + 1 : Math.max(0, (item.like_count || 0) - 1);
+
+    if (btnEl) {
+      btnEl.classList.toggle('liked', newLiked);
+      const fireIcon = btnEl.querySelector('.fire-icon');
+      if (fireIcon) fireIcon.classList.toggle('active', newLiked);
+      const countEl = btnEl.querySelector('.action-count');
+      if (countEl) countEl.textContent = item.like_count;
+    }
+
+    const card = document.querySelector(`.ig-feed-card[data-id="${mediaId}"]`);
+    if (card) {
+      const likesSummary = card.querySelector('.feed-likes-summary strong');
+      if (likesSummary) likesSummary.textContent = item.like_count;
+    }
+
+    if (newLiked && heartBurstEl) {
+      this.animateHeartBurst(heartBurstEl);
+    }
+
+    // Call API
+    try {
+      const res = await fetch(`/api/public/media/${mediaId}/like`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ liked: newLiked })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        item.like_count = data.like_count;
+        item.is_liked = data.liked;
+        if (btnEl) {
+          const countEl = btnEl.querySelector('.action-count');
+          if (countEl) countEl.textContent = data.like_count;
+        }
+        if (card) {
+          const likesSummary = card.querySelector('.feed-likes-summary strong');
+          if (likesSummary) likesSummary.textContent = data.like_count;
+        }
+      }
+    } catch (err) {
+      console.error('Like error:', err);
+    }
+  }
+
+  /**
+   * Submit inline comment from feed card (No confirmation popup)
+   */
+  async submitFeedComment(mediaId, text, cardEl) {
+    if (!text || !mediaId) return;
+
+    try {
+      const res = await fetch(`/api/public/media/${mediaId}/comment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ text, content: text })
+      });
+
+      if (!res.ok) throw new Error('Failed to post comment');
+
+      const data = await res.json();
+      const item = this.media.find(m => m.id == mediaId);
+      if (item) {
+        item.comment_count = data.comment_count !== undefined ? data.comment_count : (item.comment_count || 0) + 1;
+        if (!item.recent_comments) item.recent_comments = [];
+        item.recent_comments.unshift(data.comment || { username: 'Viewer', text });
+      }
+
+      // Update card UI
+      if (cardEl) {
+        const countEl = cardEl.querySelector('.feed-comment-btn .action-count');
+        if (countEl) countEl.textContent = item?.comment_count || 1;
+
+        const viewCommentsBtn = cardEl.querySelector('.feed-view-comments-btn');
+        if (viewCommentsBtn) {
+          viewCommentsBtn.textContent = `View all ${item?.comment_count || 1} comments`;
+          if ((item?.comment_count || 1) > 3) {
+            viewCommentsBtn.classList.remove('hidden');
+          } else {
+            viewCommentsBtn.classList.add('hidden');
+          }
+        }
+
+        const previewContainer = cardEl.querySelector('.feed-comments-preview');
+        if (previewContainer) {
+          const newRow = document.createElement('div');
+          newRow.className = 'feed-comment-row';
+          const authorAvatar = data.comment?.avatar_url || '/uploads/avatars/default.svg';
+          const authorName = data.comment?.username || 'Viewer';
+          newRow.innerHTML = `
+            <img src="${authorAvatar}" alt="${this.escapeHtml(authorName)}" class="comment-avatar" />
+            <span class="comment-author">${this.escapeHtml(authorName)}</span>
+            <span class="comment-text">${this.escapeHtml(text)}</span>
+          `;
+          previewContainer.prepend(newRow);
+
+          // Keep only 3 recent comments in preview
+          const rows = previewContainer.querySelectorAll('.feed-comment-row');
+          if (rows.length > 3) {
+            rows[rows.length - 1].remove();
+          }
+        }
+      }
+      // NO toast confirmation notification as requested!
+    } catch (err) {
+      console.error('Feed comment error:', err);
+    }
+  }
+
+  /**
+   * Open media in Lightbox
+   */
+  openMedia(mediaId) {
+    let list = this.media;
+    if (this.activeTab === 'videos') {
+      list = this.media.filter(m => m.type === 'video' || /\.(mp4|webm|mov)$/i.test(m.url || m.original_url || ''));
+    } else if (this.activeTab === 'photos') {
+      list = this.media.filter(m => m.type !== 'video' && !/\.(mp4|webm|mov)$/i.test(m.url || m.original_url || ''));
+    }
+
+    const index = list.findIndex(m => m.id == mediaId);
+    if (index === -1) return;
+
+    fetch(`/api/public/media/${mediaId}/view`, { method: 'POST' }).catch(() => {});
+    if (list[index]) {
+      list[index].view_count = (list[index].view_count || 0) + 1;
+    }
+
+    if (window.lightbox) {
+      window.lightbox.open(list, index);
+    }
+  }
+
+  /**
+   * Trigger social share modal (media or whole profile)
+   */
+  triggerShareModal(mediaId = null) {
+    let shareUrl = `${window.location.origin}/profile/${this.subject.slug}`;
+    let shareTitle = `Check out ${this.subject.name}'s profile on MediaShare!`;
+
+    if (mediaId) {
+      const item = this.media.find(m => m.id == mediaId);
+      if (item) {
+        shareUrl = `${window.location.origin}/profile/${this.subject.slug}?media=${mediaId}`;
+        shareTitle = item.title || item.caption || `Check out this post by ${this.subject.name} on MediaShare`;
+
+        // Increment share count
+        fetch(`/api/public/media/${mediaId}/share`, { method: 'POST' }).catch(() => {});
+        item.share_count = (item.share_count || 0) + 1;
+
+        // Update count in card
+        const card = document.querySelector(`.ig-feed-card[data-id="${mediaId}"]`);
+        if (card) {
+          const shareCountEl = card.querySelector('.feed-share-btn .action-count');
+          if (shareCountEl) shareCountEl.textContent = item.share_count;
+        }
+      }
+    }
+
+    const modalOverlay = document.getElementById('share-modal-overlay');
+    if (modalOverlay) {
+      const modalHeading = modalOverlay.querySelector('.share-modal-header h3');
+      if (modalHeading) modalHeading.textContent = mediaId ? 'Share Post' : 'Share Profile';
+
+      const urlInput = document.getElementById('share-url-input');
+      if (urlInput) urlInput.value = shareUrl;
+
+      const whatsappBtn = document.getElementById('share-whatsapp');
+      if (whatsappBtn) whatsappBtn.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareTitle + ' ' + shareUrl)}`;
+
+      const twitterBtn = document.getElementById('share-twitter');
+      if (twitterBtn) twitterBtn.href = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareTitle)}&url=${encodeURIComponent(shareUrl)}`;
+
+      const telegramBtn = document.getElementById('share-telegram');
+      if (telegramBtn) telegramBtn.href = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareTitle)}`;
+
+      const facebookBtn = document.getElementById('share-facebook');
+      if (facebookBtn) facebookBtn.href = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
+
+      modalOverlay.classList.remove('hidden');
+
+      const copyBtn = document.getElementById('share-copy-btn');
+      if (copyBtn && !copyBtn.dataset.bound) {
+        copyBtn.dataset.bound = 'true';
+        copyBtn.addEventListener('click', () => {
+          if (navigator.clipboard) {
+            navigator.clipboard.writeText(shareUrl).then(() => {
+              if (window.Toast) Toast.success('Link copied to clipboard!');
+            });
+          }
+        });
+      }
+
+      const closeBtn = document.getElementById('share-close-btn');
+      if (closeBtn && !closeBtn.dataset.bound) {
+        closeBtn.dataset.bound = 'true';
+        closeBtn.addEventListener('click', () => modalOverlay.classList.add('hidden'));
+        modalOverlay.addEventListener('click', (e) => {
+          if (e.target === modalOverlay) modalOverlay.classList.add('hidden');
+        });
+      }
+    }
+  }
+
+  /**
+   * Animate floating fire burst on double click
+   */
+  animateHeartBurst(container) {
+    if (!container) return;
+    container.innerHTML = '';
+    const fires = ['🔥', '💥', '✨', '🔥', '⚡', '💫', '🔥'];
+
+    for (let i = 0; i < 8; i++) {
+      const fire = document.createElement('span');
+      fire.className = 'heart-particle';
+      fire.textContent = fires[i % fires.length];
+      fire.style.setProperty('--i', i);
+      container.appendChild(fire);
+    }
+
+    setTimeout(() => {
+      container.innerHTML = '';
+    }, 1000);
+  }
+
+  /**
+   * Toggle follow/unfollow
+   */
+  async toggleFollow() {
+    if (!window.Auth || !Auth.currentUser) {
+      window.location.href = '/login.html';
+      return;
+    }
+
+    try {
+      const endpoint = `/api/user/subjects/${this.subject.id}/follow`;
+      const method = this.subject.is_following ? 'DELETE' : 'POST';
+      
+      const response = await fetch(endpoint, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': Auth.csrfToken || ''
+        },
+        credentials: 'include'
+      });
+
+      if (response.ok) {
+        this.subject.is_following = !this.subject.is_following;
+        this.subject.follower_count = (this.subject.follower_count || 0) + (this.subject.is_following ? 1 : -1);
+        this.renderHeader();
+      }
+    } catch (error) {
+      console.error('Follow error:', error);
+    }
+  }
+
+  /**
+   * Setup hover interactions for tiles (Photos and Videos grid)
+   */
+  setupHoverInteractions() {
+    const tiles = document.querySelectorAll('.ig-media-tile');
+    tiles.forEach(tile => {
+      tile.addEventListener('click', () => {
+        this.openMedia(tile.dataset.id);
+      });
+      tile.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.openMedia(tile.dataset.id);
+        }
+      });
+    });
+  }
+
+  /**
+   * Instagram-Style Media Lazy Loading for feed cards
+   */
+  setupFeedLazyLoading() {
+    if (this._feedLazyObserver) {
+      this._feedLazyObserver.disconnect();
+    }
+
+    if (!('IntersectionObserver' in window)) {
+      document.querySelectorAll('.feed-media-wrap .lazy-media').forEach(el => this.loadLazyElement(el));
+      return;
+    }
+
+    this._feedLazyObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          const wrap = entry.target;
+          const lazyEl = wrap.querySelector('.lazy-media');
+          if (lazyEl) {
+            this.loadLazyElement(lazyEl, wrap);
+          }
+          observer.unobserve(wrap);
+        }
+      });
+    }, {
+      root: null, // viewport
+      rootMargin: '350px 0px 350px 0px', // Instagram anticipatory scroll lookahead
+      threshold: 0.01
+    });
+
+    document.querySelectorAll('.feed-media-wrap').forEach(wrap => {
+      if (!wrap.classList.contains('media-loaded')) {
+        this._feedLazyObserver.observe(wrap);
+      }
+    });
+  }
+
+  /**
+   * Load deferred media element (image or video) and smoothly reveal
+   */
+  loadLazyElement(el, wrap) {
+    if (!wrap) wrap = el.closest('.feed-media-wrap');
+    const src = el.dataset.src;
+    if (!src) return;
+
+    if (el.tagName === 'IMG') {
+      const realImg = new Image();
+      realImg.src = src;
+      realImg.onload = () => {
+        el.src = src;
+        el.classList.add('loaded');
+        wrap?.classList.add('media-loaded');
+      };
+      realImg.onerror = () => {
+        el.src = src;
+        wrap?.classList.add('media-loaded');
+      };
+      el.removeAttribute('data-src');
+    } else if (el.tagName === 'VIDEO') {
+      el.src = src;
+      el.preload = 'metadata';
+      el.addEventListener('loadeddata', () => {
+        el.classList.add('loaded');
+        wrap?.classList.add('media-loaded');
+      }, { once: true });
+      el.addEventListener('error', () => {
+        wrap?.classList.add('media-loaded');
+      }, { once: true });
+      el.removeAttribute('data-src');
+
+      // Track newly loaded video in scroll auto-pause observer
+      if (this._videoObserver) {
+        this._videoObserver.observe(el);
+      }
+    }
+  }
+
+  /**
+   * Setup lazy loading for 3-column media grid tiles
+   */
+  setupLazyLoading() {
+    if (!('IntersectionObserver' in window)) {
+      document.querySelectorAll('.ig-tile-image.lazy-tile').forEach(img => {
+        if (img.dataset.src) {
+          img.src = img.dataset.src;
+          img.classList.add('loaded');
+        }
+      });
+      return;
+    }
+
+    const tileObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          const img = entry.target;
+          if (img.dataset.src) {
+            img.src = img.dataset.src;
+            img.onload = () => img.classList.add('loaded');
+            img.removeAttribute('data-src');
+          }
+          observer.unobserve(img);
+        }
+      });
+    }, { rootMargin: '250px 0px', threshold: 0.01 });
+
+    document.querySelectorAll('.ig-tile-image.lazy-tile').forEach(img => {
+      tileObserver.observe(img);
+    });
+  }
+
+  /**
+   * Setup event listeners (Tab switching: Posts, Photos, Videos)
+   */
+  setupEventListeners() {
+    const tabBtns = document.querySelectorAll('.ig-tab');
+    tabBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        tabBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.activeTab = btn.dataset.tab;
+
+        // Pause any playing videos when switching tabs
+        document.querySelectorAll('video').forEach(v => {
+          if (!v.paused) v.pause();
+        });
+
+        // Smooth transition
+        const container = document.querySelector('.ig-grid-section .ig-container');
+        if (container) {
+          container.style.opacity = '0';
+          setTimeout(() => {
+            this.renderTabContent();
+            container.style.transition = 'opacity 0.25s ease';
+            container.style.opacity = '1';
+          }, 120);
+        } else {
+          this.renderTabContent();
+        }
+      });
+    });
+
+    const profileShareBtn = document.getElementById('profile-share-btn');
+    if (profileShareBtn) {
+      profileShareBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.triggerShareModal(null);
+      });
+    }
+  }
+
+  /**
+   * Automatically pause feed video when it scrolls off-screen
+   */
+  setupVideoScrollObserver() {
+    if (this._videoObserver) {
+      this._videoObserver.disconnect();
+    }
+
+    this._videoObserver = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        const video = entry.target;
+        // As soon as the video leaves the main screen (less than 20% visible or not intersecting)
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.2) {
+          if (!video.paused) {
+            video.pause();
+          }
+        }
+      });
+    }, {
+      root: null, // viewport
+      threshold: [0, 0.1, 0.25, 0.5, 0.8]
+    });
+
+    document.querySelectorAll('.feed-video').forEach(video => {
+      this._videoObserver.observe(video);
+    });
+
+    // Supplementary scroll listener for immediate viewport checking
+    if (!window._videoScrollHandlerAttached) {
+      window._videoScrollHandlerAttached = true;
+      let scrollDebounce;
+      window.addEventListener('scroll', () => {
+        if (scrollDebounce) return;
+        scrollDebounce = setTimeout(() => {
+          scrollDebounce = null;
+          document.querySelectorAll('.feed-video').forEach(video => {
+            if (!video.paused) {
+              const rect = video.getBoundingClientRect();
+              const vh = window.innerHeight || document.documentElement.clientHeight;
+              // If video is scrolled off-screen
+              if (rect.bottom < 50 || rect.top > vh - 50) {
+                video.pause();
+              }
+            }
+          });
+        }, 80);
+      }, { passive: true });
+    }
+  }
+
+  /**
+   * Mutual exclusive playback: Stop the first video as soon as a second video starts playing
+   */
+  setupSingleVideoPlayback() {
+    if (window._singleVideoListenerAttached) return;
+    window._singleVideoListenerAttached = true;
+
+    document.addEventListener('play', (e) => {
+      if (e.target && e.target.tagName === 'VIDEO') {
+        const currentVideo = e.target;
+        document.querySelectorAll('video').forEach(v => {
+          if (v !== currentVideo && !v.paused) {
+            v.pause();
+          }
+        });
+      }
+    }, true);
+  }
+
+  /**
+   * Helper formatting functions
+   */
+  formatCount(num) {
+    if (num >= 1000000) return (num / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+    if (num >= 1000) return (num / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+    return num.toString();
+  }
+
+  formatTimeAgo(dateStr) {
+    if (!dateStr) return '';
+    const date = new Date(dateStr);
+    const now = new Date();
+    const diff = Math.max(0, (now - date) / 1000);
+
+    if (diff < 60) return 'just now';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`;
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+
+  escapeHtml(text) {
+    if (!text) return '';
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  getPlaceholderColor(index) {
+    const colors = ['#2b1016', '#0f2430', '#20102e', '#0d281e', '#321f0b', '#131b30'];
+    return colors[index % colors.length];
+  }
+
+  showLoading() {
+    document.getElementById('posts-feed')?.classList.remove('hidden');
+    document.getElementById('media-grid')?.classList.add('hidden');
+    document.getElementById('empty-state')?.classList.add('hidden');
+    document.getElementById('error-state')?.classList.add('hidden');
+  }
+
+  hideLoading() {
+    // Loaded
+  }
+
+  showError(message) {
+    document.getElementById('posts-feed')?.classList.add('hidden');
+    document.getElementById('media-grid')?.classList.add('hidden');
+    document.getElementById('empty-state')?.classList.add('hidden');
+    const errorEl = document.getElementById('error-state');
+    const errorMsgEl = document.getElementById('error-message');
+    if (errorEl) errorEl.classList.remove('hidden');
+    if (errorMsgEl) errorMsgEl.textContent = message || "Couldn't load this profile";
+  }
+}
+
+// Global instance
+const Subject = new SubjectProfile();
+
+document.addEventListener('DOMContentLoaded', () => {
+  Subject.init();
+});

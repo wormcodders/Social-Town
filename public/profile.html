@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My Profile — MediaShare</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/profile.css">
+</head>
+<body class="profile-body-theme">
+  <header class="site-header">
+    <div class="header-content">
+      <a href="/" class="logo">
+        <span class="logo-icon"><i class="fas fa-play"></i></span>
+        <span>MediaShare</span>
+      </a>
+      
+      <nav class="header-nav">
+        <a href="/dashboard" class="nav-link"><i class="fas fa-th-large"></i> Dashboard</a>
+      </nav>
+      
+      <div class="auth-buttons">
+        <a href="/login.html" class="btn btn-ghost" id="loginBtn">Log in</a>
+        <a href="/login.html?tab=register" class="btn btn-primary" id="registerBtn">Sign up</a>
+      </div>
+      
+      <div class="user-menu hidden">
+        <button class="user-menu-trigger" id="userMenuTrigger" type="button" aria-haspopup="true" title="Account Menu">
+          <img class="user-avatar" src="/uploads/avatars/default.svg" alt="Avatar">
+        </button>
+        <div class="user-dropdown">
+          <div class="user-dropdown-greeting" style="padding: 10px 14px; font-size: 0.9rem; color: #fff; border-bottom: 1px solid rgba(255,255,255,0.1); margin-bottom: 4px;">
+            <span style="color: #94a3b8;">Hi..</span> <strong class="user-name" style="color: #fff;">User</strong>
+          </div>
+          <a href="/dashboard" class="dropdown-item">
+            <i class="fas fa-th-large"></i> User Dashboard
+          </a>
+          <a href="/profile.html" class="dropdown-item active">
+            <i class="fas fa-user-circle"></i> My Profile
+          </a>
+          <a href="/admin/dashboard.html" class="dropdown-item admin-only hidden">
+            <i class="fas fa-shield-alt"></i> Admin Dashboard
+          </a>
+          <hr class="dropdown-divider">
+          <button class="dropdown-item" id="logoutBtn" type="button">
+            <i class="fas fa-sign-out-alt"></i> Log out
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="profile-page">
+    <div class="profile-container">
+      <!-- Profile Header -->
+      <section class="profile-header">
+        <div class="profile-avatar-section">
+          <div class="profile-avatar-wrapper">
+            <img id="profileAvatar" class="profile-avatar" src="" alt="Profile avatar">
+            <button class="avatar-edit-btn" id="avatarEditBtn" title="Change avatar">
+              <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                <circle cx="12" cy="13" r="4"></circle>
+              </svg>
+            </button>
+          </div>
+          <input type="file" id="avatarInput" accept="image/*" hidden>
+        </div>
+        
+        <div class="profile-info">
+          <div class="profile-name-row">
+            <h1 id="profileUsername" class="profile-username"></h1>
+            <button class="btn btn-secondary" id="editProfileBtn">
+              <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+              </svg>
+              Edit Profile
+            </button>
+          </div>
+          
+          <p id="profileEmail" class="profile-email"></p>
+          
+          <div class="profile-stats">
+            <div class="stat">
+              <span class="stat-value" id="statLikes">0</span>
+              <span class="stat-label">Likes Given</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value" id="statComments">0</span>
+              <span class="stat-label">Comments</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value" id="statJoined">—</span>
+              <span class="stat-label">Member Since</span>
+            </div>
+          </div>
+          
+          <p id="profileBio" class="profile-bio"></p>
+        </div>
+      </section>
+
+      <!-- Edit Profile Form -->
+      <section class="profile-edit-section hidden" id="editSection">
+        <h2 class="section-title">Edit Profile</h2>
+        <form id="editProfileForm" class="edit-form">
+          <div class="form-group">
+            <label for="editDisplayName">Display Name</label>
+            <input type="text" id="editDisplayName" name="display_name" maxlength="100" placeholder="Your display name">
+            <span class="form-hint">Optional. Shown on your profile.</span>
+          </div>
+          
+          <div class="form-group">
+            <label for="editBio">Bio</label>
+            <textarea id="editBio" name="bio" maxlength="500" rows="4" placeholder="Tell us about yourself..."></textarea>
+            <span class="form-hint"><span id="bioCount">0</span>/500 characters</span>
+          </div>
+          
+          <div class="form-actions">
+            <button type="button" class="btn btn-ghost" id="cancelEditBtn">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Changes</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Change Password Section -->
+      <section class="profile-password-section">
+        <h2 class="section-title">Change Password</h2>
+        <form id="changePasswordForm" class="password-form">
+          <div class="form-group">
+            <label for="currentPassword">Current Password</label>
+            <input type="password" id="currentPassword" name="current_password" required>
+          </div>
+          
+          <div class="form-group">
+            <label for="newPassword">New Password</label>
+            <input type="password" id="newPassword" name="new_password" minlength="8" required>
+            <span class="form-hint">Minimum 8 characters</span>
+          </div>
+          
+          <div class="form-group">
+            <label for="confirmPassword">Confirm New Password</label>
+            <input type="password" id="confirmPassword" name="confirm_password" minlength="8" required>
+          </div>
+          
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Update Password</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- User Activity -->
+      <section class="profile-activity-section">
+        <h2 class="section-title">My Activity</h2>
+        
+        <div class="activity-tabs">
+          <button class="activity-tab active" data-tab="likes">
+            <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+            </svg>
+            Liked Media
+          </button>
+          <button class="activity-tab" data-tab="comments">
+            <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            My Comments
+          </button>
+        </div>
+        
+        <div class="activity-content">
+          <div class="activity-list" id="likesList">
+            <div class="activity-loading">
+              <div class="spinner"></div>
+              <p>Loading likes...</p>
+            </div>
+          </div>
+          
+          <div class="activity-list hidden" id="commentsList">
+            <div class="activity-loading">
+              <div class="spinner"></div>
+              <p>Loading comments...</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Auth Modal -->
+  <div class="modal-overlay" id="authModal">
+    <div class="modal-container">
+      <button class="modal-close" id="modalClose">
+        <svg class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+      
+      <div class="modal-tabs">
+        <button class="modal-tab active" data-tab="login">Log in</button>
+        <button class="modal-tab" data-tab="register">Sign up</button>
+      </div>
+      
+      <div class="modal-content">
+        <!-- Login Form -->
+        <div class="tab-content active" id="loginTab">
+          <form id="loginForm" class="auth-form">
+            <div class="form-group">
+              <label for="loginEmail">Email</label>
+              <input type="email" id="loginEmail" name="email" required autocomplete="email">
+            </div>
+            
+            <div class="form-group">
+              <label for="loginPassword">Password</label>
+              <input type="password" id="loginPassword" name="password" required autocomplete="current-password">
+            </div>
+            
+            <button type="submit" class="btn btn-primary btn-full">Log in</button>
+          </form>
+        </div>
+        
+        <!-- Register Form -->
+        <div class="tab-content" id="registerTab">
+          <form id="registerForm" class="auth-form">
+            <div class="form-group">
+              <label for="registerUsername">Username</label>
+              <input type="text" id="registerUsername" name="username" required minlength="3" maxlength="30" autocomplete="username">
+              <span class="form-hint">3-30 characters, letters and numbers only</span>
+            </div>
+            
+            <div class="form-group">
+              <label for="registerEmail">Email</label>
+              <input type="email" id="registerEmail" name="email" required autocomplete="email">
+            </div>
+            
+            <div class="form-group">
+              <label for="registerPassword">Password</label>
+              <input type="password" id="registerPassword" name="password" required minlength="8" autocomplete="new-password">
+              <span class="form-hint">Minimum 8 characters</span>
+            </div>
+            
+            <button type="submit" class="btn btn-primary btn-full">Create Account</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="site-footer footer">
+    <p id="footer-text">© 2026 MediaShare</p>
+  </footer>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="/js/auth.js"></script>
+  <script src="/js/toast.js"></script>
+  <script src="/js/profile.js"></script>
+</body>
+</html>

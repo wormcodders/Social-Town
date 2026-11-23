@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Sign in or create a Media Share account.">
+  <title>Sign in — Media Share</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <style>
+    .auth-page { display: grid; min-height: 100vh; place-items: center; padding: var(--space-6); }
+    .auth-card { width: min(100%, 440px); padding: var(--space-8); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
+    .auth-brand { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text); font-size: 1.25rem; font-weight: 750; text-decoration: none; }
+    .auth-brand-mark { display: grid; width: 32px; height: 32px; place-items: center; color: white; background: var(--primary); border-radius: 10px; }
+    .auth-heading { margin: var(--space-7) 0 var(--space-2); font-size: 1.75rem; }
+    .auth-copy { margin: 0 0 var(--space-6); color: var(--text-2); }
+    .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1); padding: 4px; margin-bottom: var(--space-6); background: var(--surface-2); border-radius: var(--radius-lg); }
+    .auth-tab { min-height: 40px; border: 0; border-radius: calc(var(--radius-lg) - 4px); color: var(--text-2); background: transparent; font: inherit; font-weight: 650; cursor: pointer; }
+    .auth-tab[aria-selected="true"] { color: var(--text); background: var(--surface); box-shadow: var(--shadow-sm); }
+    .auth-form { display: grid; gap: var(--space-4); }
+    .auth-form[hidden] { display: none; }
+    .field { display: grid; gap: var(--space-2); }
+    .field label { font-weight: 600; }
+    .field input { min-height: 46px; padding: 0 var(--space-3); color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md); font: inherit; }
+    .field input:focus { outline: 2px solid var(--primary); outline-offset: 1px; border-color: transparent; }
+    .auth-submit { min-height: 46px; margin-top: var(--space-2); border: 0; border-radius: var(--radius-md); color: white; background: var(--primary); font: inherit; font-weight: 700; cursor: pointer; }
+    .auth-submit:hover { filter: brightness(1.06); }
+    .form-error { min-height: 1.25rem; margin: 0; color: var(--danger); }
+  </style>
+</head>
+<body>
+  <main class="auth-page">
+    <section class="auth-card" aria-labelledby="auth-title">
+      <a class="auth-brand" href="/" aria-label="Media Share home"><span class="auth-brand-mark">✦</span> Media Share</a>
+      <h1 class="auth-heading" id="auth-title">Welcome back</h1>
+      <p class="auth-copy" id="auth-description">Sign in to keep sharing what inspires you.</p>
+      <div class="auth-tabs" role="tablist" aria-label="Account access">
+        <button class="auth-tab" id="login-tab" type="button" role="tab" aria-selected="true" aria-controls="login-form">Sign in</button>
+        <button class="auth-tab" id="register-tab" type="button" role="tab" aria-selected="false" aria-controls="register-form">Create account</button>
+      </div>
+      <p class="form-error" id="form-error" role="alert" aria-live="polite"></p>
+      <form class="auth-form" id="login-form" aria-labelledby="login-tab">
+        <div class="field"><label for="login-email">Email</label><input id="login-email" name="email" type="email" autocomplete="email" maxlength="254" required></div>
+        <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="100" required></div>
+        <button class="auth-submit" type="submit">Sign in</button>
+      </form>
+      <form class="auth-form" id="register-form" aria-labelledby="register-tab" hidden>
+        <div class="field"><label for="register-username">Username</label><input id="register-username" name="username" type="text" autocomplete="username" minlength="3" maxlength="30" pattern="^[a-zA-Z0-9_]{3,30}$" title="3-30 characters, letters, numbers, and underscores only" required></div>
+        <div class="field"><label for="register-email">Email</label><input id="register-email" name="email" type="email" autocomplete="email" maxlength="254" required></div>
+        <div class="field"><label for="register-password">Password</label><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="100" required></div>
+        <button class="auth-submit" type="submit">Create account</button>
+      </form>
+    </section>
+  </main>
+  <script src="/js/auth.js"></script>
+  <script>
+    const tabs = document.querySelectorAll('[role="tab"]');
+    const forms = { login: document.getElementById('login-form'), register: document.getElementById('register-form') };
+    const heading = document.getElementById('auth-title');
+    const description = document.getElementById('auth-description');
+    const error = document.getElementById('form-error');
+
+    function selectMode(mode) {
+      const isLogin = mode === 'login';
+      tabs.forEach((tab) => tab.setAttribute('aria-selected', String(tab.id === `${mode}-tab`)));
+      forms.login.hidden = !isLogin;
+      forms.register.hidden = isLogin;
+      heading.textContent = isLogin ? 'Welcome back' : 'Create your account';
+      description.textContent = isLogin ? 'Sign in to keep sharing what inspires you.' : 'Join the community and start sharing.';
+      error.textContent = '';
+    }
+
+    tabs.forEach((tab) => tab.addEventListener('click', () => selectMode(tab.id.replace('-tab', ''))));
+
+    const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,30}$/;
+    const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+    const RESERVED_NAMES = new Set(['admin', 'administrator', 'root', 'system', 'api', 'dashboard', 'public', 'user', 'users', 'explore', 'profile', 'login', 'logout', 'register', 'auth', 'media', 'settings', 'static', 'uploads', 'assets', 'null', 'undefined', 'moderator', 'support', 'test', 'help', 'about', 'feed']);
+
+    async function submitForm(event, mode) {
+      event.preventDefault();
+      error.textContent = '';
+      const submitButton = event.currentTarget.querySelector('button[type="submit"]');
+      submitButton.disabled = true;
+      try {
+        const values = new FormData(event.currentTarget);
+        const email = (values.get('email') || '').trim();
+        const password = values.get('password') || '';
+
+        if (!EMAIL_REGEX.test(email)) {
+          throw new Error('Please enter a valid email address.');
+        }
+
+        if (mode === 'login') {
+          if (!password) {
+            throw new Error('Password is required.');
+          }
+          await Auth.login(email, password);
+        } else {
+          const username = (values.get('username') || '').trim();
+          if (!USERNAME_REGEX.test(username)) {
+            throw new Error('Username must be 3-30 characters and contain only letters, numbers, and underscores.');
+          }
+          if (RESERVED_NAMES.has(username.toLowerCase())) {
+            throw new Error('This username is reserved. Please choose another.');
+          }
+          if (password.length < 8) {
+            throw new Error('Password must be at least 8 characters long.');
+          }
+          if (password.length > 100) {
+            throw new Error('Password cannot exceed 100 characters.');
+          }
+          await Auth.register(username, email, password);
+        }
+        window.location.assign('/dashboard');
+      } catch (submissionError) {
+        error.textContent = submissionError.message || 'Could not complete that request. Try again.';
+      } finally {
+        submitButton.disabled = false;
+      }
+    }
+
+    document.getElementById('login-form').addEventListener('submit', (event) => submitForm(event, 'login'));
+    document.getElementById('register-form').addEventListener('submit', (event) => submitForm(event, 'register'));
+    Auth.init();
+  </script>
+</body>
+</html>
