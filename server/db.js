@@ -60,6 +60,25 @@ function sqliteToPgQuery(sql) {
     }
   }
 
+  // Translate SQLite 'start of ...' modifiers:
+  // e.g. datetime('now', 'start of day') -> date_trunc('day', CURRENT_TIMESTAMP)
+  // e.g. datetime('now', 'start of day', '-1 day') -> (date_trunc('day', CURRENT_TIMESTAMP) + INTERVAL '-1 day')
+  out = out.replace(/datetime\(\s*'now'\s*,\s*'start\s+of\s+day'\s*,\s*'([^']+)'\s*\)/gi, "(date_trunc('day', CURRENT_TIMESTAMP) + INTERVAL '$1')");
+  out = out.replace(/datetime\(\s*'now'\s*,\s*'start\s+of\s+month'\s*,\s*'([^']+)'\s*\)/gi, "(date_trunc('month', CURRENT_TIMESTAMP) + INTERVAL '$1')");
+  out = out.replace(/datetime\(\s*'now'\s*,\s*'start\s+of\s+year'\s*,\s*'([^']+)'\s*\)/gi, "(date_trunc('year', CURRENT_TIMESTAMP) + INTERVAL '$1')");
+
+  out = out.replace(/datetime\(\s*'now'\s*,\s*'start\s+of\s+day'\s*\)/gi, "date_trunc('day', CURRENT_TIMESTAMP)");
+  out = out.replace(/datetime\(\s*'now'\s*,\s*'start\s+of\s+month'\s*\)/gi, "date_trunc('month', CURRENT_TIMESTAMP)");
+  out = out.replace(/datetime\(\s*'now'\s*,\s*'start\s+of\s+year'\s*\)/gi, "date_trunc('year', CURRENT_TIMESTAMP)");
+
+  out = out.replace(/datetime\(\s*([a-zA-Z0-9_\.]+)\s*,\s*'start\s+of\s+day'\s*,\s*'([^']+)'\s*\)/gi, "(date_trunc('day', ($1)::timestamptz) + INTERVAL '$2')");
+  out = out.replace(/datetime\(\s*([a-zA-Z0-9_\.]+)\s*,\s*'start\s+of\s+month'\s*,\s*'([^']+)'\s*\)/gi, "(date_trunc('month', ($1)::timestamptz) + INTERVAL '$2')");
+  out = out.replace(/datetime\(\s*([a-zA-Z0-9_\.]+)\s*,\s*'start\s+of\s+year'\s*,\s*'([^']+)'\s*\)/gi, "(date_trunc('year', ($1)::timestamptz) + INTERVAL '$2')");
+
+  out = out.replace(/datetime\(\s*([a-zA-Z0-9_\.]+)\s*,\s*'start\s+of\s+day'\s*\)/gi, "date_trunc('day', ($1)::timestamptz)");
+  out = out.replace(/datetime\(\s*([a-zA-Z0-9_\.]+)\s*,\s*'start\s+of\s+month'\s*\)/gi, "date_trunc('month', ($1)::timestamptz)");
+  out = out.replace(/datetime\(\s*([a-zA-Z0-9_\.]+)\s*,\s*'start\s+of\s+year'\s*\)/gi, "date_trunc('year', ($1)::timestamptz)");
+
   // Translate datetime('now', '-24 hours') -> (CURRENT_TIMESTAMP + INTERVAL '-24 hours')
   out = out.replace(/datetime\(\s*'now'\s*,\s*'([^']+)'\s*\)/gi, "(CURRENT_TIMESTAMP + INTERVAL '$1')");
 
@@ -172,19 +191,25 @@ async function runSupabaseMigrations(pool) {
     -- SQLite datetime() compatibility polyfills for PostgreSQL
     CREATE OR REPLACE FUNCTION datetime(timestr TEXT, modifier TEXT DEFAULT NULL)
     RETURNS TIMESTAMP WITH TIME ZONE AS $$
+    DECLARE
+      base_ts TIMESTAMP WITH TIME ZONE;
     BEGIN
-      IF modifier IS NULL OR modifier = '' THEN
-        IF lower(timestr) = 'now' THEN
-          RETURN CURRENT_TIMESTAMP;
-        ELSE
-          RETURN timestr::timestamptz;
-        END IF;
+      IF lower(timestr) = 'now' THEN
+        base_ts := CURRENT_TIMESTAMP;
       ELSE
-        IF lower(timestr) = 'now' THEN
-          RETURN CURRENT_TIMESTAMP + (modifier)::interval;
-        ELSE
-          RETURN timestr::timestamptz + (modifier)::interval;
-        END IF;
+        base_ts := timestr::timestamptz;
+      END IF;
+
+      IF modifier IS NULL OR modifier = '' THEN
+        RETURN base_ts;
+      ELSIF lower(modifier) = 'start of day' THEN
+        RETURN date_trunc('day', base_ts);
+      ELSIF lower(modifier) = 'start of month' THEN
+        RETURN date_trunc('month', base_ts);
+      ELSIF lower(modifier) = 'start of year' THEN
+        RETURN date_trunc('year', base_ts);
+      ELSE
+        RETURN base_ts + (modifier)::interval;
       END IF;
     EXCEPTION WHEN OTHERS THEN
       RETURN CURRENT_TIMESTAMP;
@@ -196,6 +221,12 @@ async function runSupabaseMigrations(pool) {
     BEGIN
       IF modifier IS NULL OR modifier = '' THEN
         RETURN ts;
+      ELSIF lower(modifier) = 'start of day' THEN
+        RETURN date_trunc('day', ts);
+      ELSIF lower(modifier) = 'start of month' THEN
+        RETURN date_trunc('month', ts);
+      ELSIF lower(modifier) = 'start of year' THEN
+        RETURN date_trunc('year', ts);
       ELSE
         RETURN ts + (modifier)::interval;
       END IF;
@@ -209,6 +240,12 @@ async function runSupabaseMigrations(pool) {
     BEGIN
       IF modifier IS NULL OR modifier = '' THEN
         RETURN ts::timestamptz;
+      ELSIF lower(modifier) = 'start of day' THEN
+        RETURN date_trunc('day', ts::timestamptz);
+      ELSIF lower(modifier) = 'start of month' THEN
+        RETURN date_trunc('month', ts::timestamptz);
+      ELSIF lower(modifier) = 'start of year' THEN
+        RETURN date_trunc('year', ts::timestamptz);
       ELSE
         RETURN ts::timestamptz + (modifier)::interval;
       END IF;
@@ -253,6 +290,7 @@ async function runSupabaseMigrations(pool) {
       duplicate_match_percent REAL DEFAULT NULL,
       duplicate_match_subject_id INTEGER DEFAULT NULL,
       uniqueness_score REAL DEFAULT 100.0,
+      view_count INTEGER DEFAULT 0,
       user_id INTEGER DEFAULT NULL,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -263,6 +301,10 @@ async function runSupabaseMigrations(pool) {
       subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
       type VARCHAR(50) NOT NULL,
       original_url TEXT NOT NULL,
+      backup_url TEXT DEFAULT '',
+      streamtape_id VARCHAR(255) DEFAULT '',
+      catbox_id VARCHAR(255) DEFAULT '',
+      streamtape_url TEXT DEFAULT '',
       thumb_url TEXT DEFAULT '',
       caption TEXT DEFAULT '',
       sort_order INTEGER DEFAULT 0,
@@ -276,6 +318,9 @@ async function runSupabaseMigrations(pool) {
       storage_provider VARCHAR(50) DEFAULT 'cloud',
       external_id VARCHAR(255) DEFAULT '',
       file_size BIGINT DEFAULT 0,
+      local_path TEXT DEFAULT '',
+      streamtape_status VARCHAR(50) DEFAULT '',
+      catbox_status VARCHAR(50) DEFAULT '',
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -325,13 +370,39 @@ async function runSupabaseMigrations(pool) {
       auto_check_enabled INTEGER DEFAULT 1,
       imglink_api_key TEXT DEFAULT '',
       catbox_userhash TEXT DEFAULT '',
+      streamtape_login TEXT DEFAULT '',
+      streamtape_key TEXT DEFAULT '',
       storage_provider TEXT DEFAULT 'cloud',
       supabase_connection_string TEXT DEFAULT '',
       database_provider TEXT DEFAULT 'supabase',
+      scheduler_pair_enabled INTEGER DEFAULT 0,
+      scheduler_pair_password_hash TEXT DEFAULT '',
+      scheduler_last_connected_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
     INSERT INTO ai_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+    CREATE TABLE IF NOT EXISTS traffic_logs (
+      id SERIAL PRIMARY KEY,
+      subject_id INTEGER REFERENCES subjects(id) ON DELETE CASCADE,
+      ip_address VARCHAR(100) DEFAULT '',
+      country_code VARCHAR(10) DEFAULT '',
+      country_name VARCHAR(150) DEFAULT '',
+      city VARCHAR(150) DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      device_type VARCHAR(50) DEFAULT 'desktop',
+      referrer TEXT DEFAULT '',
+      referrer_domain VARCHAR(150) DEFAULT '',
+      session_id VARCHAR(255) DEFAULT '',
+      user_id INTEGER DEFAULT NULL,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_traffic_subject ON traffic_logs(subject_id);
+    CREATE INDEX IF NOT EXISTS idx_traffic_created ON traffic_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_traffic_country ON traffic_logs(country_code);
+    CREATE INDEX IF NOT EXISTS idx_traffic_ip ON traffic_logs(ip_address);
 
     CREATE TABLE IF NOT EXISTS face_matches (
       id SERIAL PRIMARY KEY,
@@ -366,6 +437,7 @@ async function runSupabaseMigrations(pool) {
       show_trending_banner INTEGER DEFAULT 1,
       accent_color VARCHAR(30) DEFAULT '#e1306c',
       footer_text TEXT DEFAULT '© 2026 MediaShare',
+      redirect_links TEXT DEFAULT '[]',
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -373,6 +445,31 @@ async function runSupabaseMigrations(pool) {
 
     CREATE INDEX IF NOT EXISTS idx_user_messages_user ON user_messages(user_id);
     CREATE INDEX IF NOT EXISTS idx_user_messages_read ON user_messages(user_id, is_read);
+
+    CREATE TABLE IF NOT EXISTS error_logs (
+      id SERIAL PRIMARY KEY,
+      type VARCHAR(50) NOT NULL DEFAULT 'server',
+      message TEXT NOT NULL,
+      details TEXT DEFAULT '',
+      path VARCHAR(255) DEFAULT '',
+      status VARCHAR(20) DEFAULT 'unresolved',
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_error_logs_created ON error_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_error_logs_type ON error_logs(type);
+    CREATE INDEX IF NOT EXISTS idx_error_logs_status ON error_logs(status);
+
+    CREATE TABLE IF NOT EXISTS user_sessions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ip_address VARCHAR(100) DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);
 
     CREATE INDEX IF NOT EXISTS idx_media_subject ON media(subject_id);
     CREATE INDEX IF NOT EXISTS idx_media_sort ON media(subject_id, sort_order);
@@ -400,13 +497,49 @@ async function runSupabaseMigrations(pool) {
   }
 
   // Safe column additions for existing Supabase databases
+  const safeAlterQueries = [
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
+    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
+    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS uniqueness_score REAL DEFAULT 100.0",
+    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS view_count INTEGER DEFAULT 0",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS storage_provider VARCHAR(50) DEFAULT 'cloud'",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS file_size BIGINT DEFAULT 0",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS backup_url TEXT DEFAULT ''",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS streamtape_id VARCHAR(255) DEFAULT ''",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS catbox_id VARCHAR(255) DEFAULT ''",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS streamtape_url TEXT DEFAULT ''",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS local_path TEXT DEFAULT ''",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS streamtape_status VARCHAR(50) DEFAULT ''",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS catbox_status VARCHAR(50) DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS streamtape_login TEXT DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS streamtape_key TEXT DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS scheduler_pair_enabled INTEGER DEFAULT 0",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS scheduler_pair_password_hash TEXT DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS scheduler_last_connected_at TIMESTAMP WITH TIME ZONE DEFAULT NULL",
+    "ALTER TABLE traffic_logs ADD COLUMN IF NOT EXISTS referrer TEXT DEFAULT ''",
+    "ALTER TABLE traffic_logs ADD COLUMN IF NOT EXISTS referrer_domain VARCHAR(150) DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS idx_traffic_referrer_domain ON traffic_logs(referrer_domain)",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS app_name VARCHAR(100) DEFAULT 'MediaShare'",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS app_icon_url TEXT DEFAULT ''",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS grid_layout VARCHAR(20) DEFAULT '4x5'",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS grid_columns INTEGER DEFAULT 4",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS profiles_per_page INTEGER DEFAULT 20",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS enable_pagination INTEGER DEFAULT 1",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS card_aspect_ratio VARCHAR(20) DEFAULT 'portrait'",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS show_trending_banner INTEGER DEFAULT 1",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS accent_color VARCHAR(30) DEFAULT '#e1306c'",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS footer_text TEXT DEFAULT '© 2026 MediaShare'",
+    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS redirect_links TEXT DEFAULT '[]'"
+  ];
+
+  for (const q of safeAlterQueries) {
+    try {
+      await pool.query(q);
+    } catch (_) {}
+  }
+
   try {
-    await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'");
-    await pool.query("ALTER TABLE subjects ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'");
-    await pool.query("ALTER TABLE subjects ADD COLUMN IF NOT EXISTS uniqueness_score REAL DEFAULT 100.0");
-    await pool.query("ALTER TABLE media ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'");
-    await pool.query("ALTER TABLE media ADD COLUMN IF NOT EXISTS storage_provider VARCHAR(50) DEFAULT 'cloud'");
-    await pool.query("ALTER TABLE media ADD COLUMN IF NOT EXISTS file_size BIGINT DEFAULT 0");
     // Ensure face_api_endpoint defaults to live Hugging Face Gradio Space
     await pool.query("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
   } catch (_) {}
@@ -419,12 +552,16 @@ async function runSupabaseMigrations(pool) {
         supabase_connection_string = CASE WHEN supabase_connection_string = '' OR supabase_connection_string IS NULL THEN $1 ELSE supabase_connection_string END,
         imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN $2 ELSE imglink_api_key END,
         catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN $3 ELSE catbox_userhash END,
+        streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN $4 ELSE streamtape_login END,
+        streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN $5 ELSE streamtape_key END,
         storage_provider = CASE WHEN storage_provider = '' OR storage_provider IS NULL THEN 'cloud' ELSE storage_provider END
       WHERE id = 1`,
       [
         config.SUPABASE_DATABASE_URL || config.DATABASE_URL || '',
         config.IMGLINK_API_KEY || '',
-        config.CATBOX_USERHASH || ''
+        config.CATBOX_USERHASH || '',
+        config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
+        config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || ''
       ]
     );
   } catch (syncErr) {
@@ -662,6 +799,9 @@ function runMigrations() {
     "  storage_provider TEXT DEFAULT 'cloud',",
     "  supabase_connection_string TEXT DEFAULT '',",
     "  database_provider TEXT DEFAULT 'sqlite',",
+    "  scheduler_pair_enabled INTEGER DEFAULT 0,",
+    "  scheduler_pair_password_hash TEXT DEFAULT '',",
+    "  scheduler_last_connected_at DATETIME DEFAULT NULL,",
     "  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP",
     ");",
     "INSERT OR IGNORE INTO ai_settings (id) VALUES (1);",
@@ -702,9 +842,51 @@ function runMigrations() {
     "  show_trending_banner INTEGER DEFAULT 1,",
     "  accent_color TEXT DEFAULT '#e1306c',",
     "  footer_text TEXT DEFAULT '© 2026 MediaShare',",
+    "  redirect_links TEXT DEFAULT '[]',",
     "  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP",
     ");",
-    "INSERT OR IGNORE INTO ui_settings (id) VALUES (1);"
+    "INSERT OR IGNORE INTO ui_settings (id) VALUES (1);",
+    "CREATE TABLE IF NOT EXISTS traffic_logs (",
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "  subject_id INTEGER REFERENCES subjects(id) ON DELETE CASCADE,",
+    "  ip_address TEXT DEFAULT '',",
+    "  country_code TEXT DEFAULT '',",
+    "  country_name TEXT DEFAULT '',",
+    "  city TEXT DEFAULT '',",
+    "  user_agent TEXT DEFAULT '',",
+    "  device_type TEXT DEFAULT 'desktop',",
+    "  referrer TEXT DEFAULT '',",
+    "  referrer_domain TEXT DEFAULT '',",
+    "  session_id TEXT DEFAULT '',",
+    "  user_id INTEGER DEFAULT NULL,",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_traffic_subject ON traffic_logs(subject_id);",
+    "CREATE INDEX IF NOT EXISTS idx_traffic_created ON traffic_logs(created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_traffic_country ON traffic_logs(country_code);",
+    "CREATE INDEX IF NOT EXISTS idx_traffic_ip ON traffic_logs(ip_address);",
+    "CREATE TABLE IF NOT EXISTS error_logs (",
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "  type TEXT NOT NULL DEFAULT 'server',",
+    "  message TEXT NOT NULL,",
+    "  details TEXT DEFAULT '',",
+    "  path TEXT DEFAULT '',",
+    "  status TEXT DEFAULT 'unresolved',",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_error_logs_created ON error_logs(created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_error_logs_type ON error_logs(type);",
+    "CREATE INDEX IF NOT EXISTS idx_error_logs_status ON error_logs(status);",
+    "CREATE TABLE IF NOT EXISTS user_sessions (",
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "  user_id INTEGER NOT NULL,",
+    "  ip_address TEXT DEFAULT '',",
+    "  user_agent TEXT DEFAULT '',",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
+    "  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);",
+    "CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);"
   ].join('\n');
 
   sqliteDb.exec(migrations, (err) => {
@@ -738,6 +920,7 @@ function runMigrations() {
         }
         if (!colNames.includes('embedding')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN embedding TEXT DEFAULT ''");
         if (!colNames.includes('uniqueness_score')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN uniqueness_score REAL DEFAULT 100.0");
+        if (!colNames.includes('view_count')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN view_count INTEGER DEFAULT 0");
       }
     });
 
@@ -760,6 +943,13 @@ function runMigrations() {
         if (!colNames.includes('external_id')) sqliteDb.run("ALTER TABLE media ADD COLUMN external_id TEXT DEFAULT ''");
         if (!colNames.includes('embedding')) sqliteDb.run("ALTER TABLE media ADD COLUMN embedding TEXT DEFAULT ''");
         if (!colNames.includes('file_size')) sqliteDb.run("ALTER TABLE media ADD COLUMN file_size INTEGER DEFAULT 0");
+        if (!colNames.includes('backup_url')) sqliteDb.run("ALTER TABLE media ADD COLUMN backup_url TEXT DEFAULT ''");
+        if (!colNames.includes('streamtape_id')) sqliteDb.run("ALTER TABLE media ADD COLUMN streamtape_id TEXT DEFAULT ''");
+        if (!colNames.includes('catbox_id')) sqliteDb.run("ALTER TABLE media ADD COLUMN catbox_id TEXT DEFAULT ''");
+        if (!colNames.includes('streamtape_url')) sqliteDb.run("ALTER TABLE media ADD COLUMN streamtape_url TEXT DEFAULT ''");
+        if (!colNames.includes('local_path')) sqliteDb.run("ALTER TABLE media ADD COLUMN local_path TEXT DEFAULT ''");
+        if (!colNames.includes('streamtape_status')) sqliteDb.run("ALTER TABLE media ADD COLUMN streamtape_status TEXT DEFAULT ''");
+        if (!colNames.includes('catbox_status')) sqliteDb.run("ALTER TABLE media ADD COLUMN catbox_status TEXT DEFAULT ''");
       }
     });
 
@@ -769,10 +959,29 @@ function runMigrations() {
         const colNames = cols.map(c => c.name);
         if (!colNames.includes('imglink_api_key')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN imglink_api_key TEXT DEFAULT ''");
         if (!colNames.includes('catbox_userhash')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN catbox_userhash TEXT DEFAULT ''");
+        if (!colNames.includes('streamtape_login')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN streamtape_login TEXT DEFAULT ''");
+        if (!colNames.includes('streamtape_key')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN streamtape_key TEXT DEFAULT ''");
         if (!colNames.includes('storage_provider')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN storage_provider TEXT DEFAULT 'cloud'");
         if (!colNames.includes('supabase_connection_string')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN supabase_connection_string TEXT DEFAULT ''");
         if (!colNames.includes('database_provider')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN database_provider TEXT DEFAULT 'sqlite'");
+        if (!colNames.includes('scheduler_pair_enabled')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN scheduler_pair_enabled INTEGER DEFAULT 0");
+        if (!colNames.includes('scheduler_pair_password_hash')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN scheduler_pair_password_hash TEXT DEFAULT ''");
+        if (!colNames.includes('scheduler_last_connected_at')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN scheduler_last_connected_at DATETIME DEFAULT NULL");
         sqliteDb.run("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
+        sqliteDb.run(
+          `UPDATE ai_settings SET
+            streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN ? ELSE streamtape_login END,
+            streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN ? ELSE streamtape_key END,
+            imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN ? ELSE imglink_api_key END,
+            catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN ? ELSE catbox_userhash END
+          WHERE id = 1`,
+          [
+            config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
+            config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
+            config.IMGLINK_API_KEY || '',
+            config.CATBOX_USERHASH || ''
+          ]
+        );
       }
     });
 
@@ -790,6 +999,7 @@ function runMigrations() {
         if (!colNames.includes('show_trending_banner')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN show_trending_banner INTEGER DEFAULT 1");
         if (!colNames.includes('accent_color')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN accent_color TEXT DEFAULT '#e1306c'");
         if (!colNames.includes('footer_text')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN footer_text TEXT DEFAULT '© 2026 MediaShare'");
+        if (!colNames.includes('redirect_links')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN redirect_links TEXT DEFAULT '[]'");
       }
     });
 
@@ -826,6 +1036,15 @@ function runMigrations() {
             sqliteDb.run('CREATE INDEX IF NOT EXISTS idx_comments_media ON comments(media_id)');
           });
         }
+      }
+    });
+
+    // Safe column migrations for traffic_logs
+    sqliteDb.all('PRAGMA table_info(traffic_logs)', (err, cols) => {
+      if (cols) {
+        const colNames = cols.map(c => c.name);
+        if (!colNames.includes('referrer')) sqliteDb.run("ALTER TABLE traffic_logs ADD COLUMN referrer TEXT DEFAULT ''");
+        if (!colNames.includes('referrer_domain')) sqliteDb.run("ALTER TABLE traffic_logs ADD COLUMN referrer_domain TEXT DEFAULT ''");
       }
     });
 
@@ -894,6 +1113,30 @@ async function waitForBoot() {
   return activeEngine;
 }
 
+/**
+ * Persist an error event into the error_logs table.
+ */
+async function logSystemError(type, message, details = '', path = '') {
+  try {
+    const safeType = String(type || 'server').slice(0, 50);
+    const safeMsg = String(message || 'Unknown error').slice(0, 2000);
+    let safeDetails = '';
+    if (typeof details === 'object' && details !== null) {
+      safeDetails = (details.stack || JSON.stringify(details)).slice(0, 5000);
+    } else {
+      safeDetails = String(details || '').slice(0, 5000);
+    }
+    const safePath = String(path || '').slice(0, 255);
+    await dbRun(
+      `INSERT INTO error_logs (type, message, details, path, status, created_at)
+       VALUES (?, ?, ?, ?, 'unresolved', datetime('now'))`,
+      [safeType, safeMsg, safeDetails, safePath]
+    );
+  } catch (err) {
+    console.error('[logSystemError] Failed to persist error log:', err.message);
+  }
+}
+
 runMigrations();
 
 module.exports = {
@@ -905,5 +1148,6 @@ module.exports = {
   testSupabase,
   runSupabaseMigrations,
   getActiveEngine,
-  waitForBoot
+  waitForBoot,
+  logSystemError
 };

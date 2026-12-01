@@ -7,9 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
   <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/css/base.css">
-  <link rel="stylesheet" href="/admin/admin.css?v=2.1">
+  <link rel="stylesheet" href="/admin/admin.css?v=2.7">
 </head>
 <body>
   <div id="app">
@@ -73,8 +74,28 @@
 
     <!-- Dashboard -->
     <div id="dashboard" class="dashboard" style="display: none;">
+      <!-- Mobile Top Header Bar -->
+      <header class="mobile-admin-header">
+        <div class="mobile-header-brand">
+          <div class="sidebar-logo" style="width: 32px; height: 32px;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+            </svg>
+          </div>
+          <span class="mobile-header-title">Admin</span>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon mobile-menu-btn" onclick="toggleAdminSidebar(true)" aria-label="Open Navigation Menu">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </header>
+
+      <!-- Mobile Sidebar Backdrop Overlay -->
+      <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="toggleAdminSidebar(false)"></div>
+
       <!-- Sidebar -->
-      <aside class="sidebar">
+      <aside class="sidebar" id="admin-sidebar">
         <div class="sidebar-header">
           <div class="sidebar-logo">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -120,6 +141,14 @@
             </svg>
             <span>Media Library</span>
           </a>
+          <a href="#" class="nav-item" data-view="traffic">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="20" x2="18" y2="10"/>
+              <line x1="12" y1="20" x2="12" y2="4"/>
+              <line x1="6" y1="20" x2="6" y2="14"/>
+            </svg>
+            <span>Traffic Analytics</span>
+          </a>
           <a href="#" class="nav-item" data-view="alerts">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
@@ -146,6 +175,15 @@
               <line x1="9" y1="21" x2="9" y2="9"/>
             </svg>
             <span>UI Settings</span>
+          </a>
+          <a href="#" class="nav-item" data-view="errors">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            <span>Errors</span>
+            <span id="errors-nav-badge" class="nav-badge error-badge" style="display: none;">0</span>
           </a>
         </nav>
         
@@ -236,6 +274,48 @@
                 <span class="stat-label">Total Likes</span>
               </div>
             </div>
+
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-comments" style="color: #3b82f6; background: rgba(59, 130, 246, 0.1);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-comments">0</span>
+                <span class="stat-label">Total Comments</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-shares" style="color: #10b981; background: rgba(16, 185, 129, 0.1);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="18" cy="5" r="3"/>
+                  <circle cx="6" cy="12" r="3"/>
+                  <circle cx="18" cy="19" r="3"/>
+                  <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+                  <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-shares">0</span>
+                <span class="stat-label">Total Shares</span>
+              </div>
+            </div>
+
+            <div class="stat-card stat-card-clickable" onclick="navigateToView('errors')" title="Click to view System Errors">
+              <div class="stat-icon stat-icon-errors" style="color: #ef4444; background: rgba(239, 68, 68, 0.1);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="12" y1="8" x2="12" y2="12"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-errors">0</span>
+                <span class="stat-label">Unresolved Errors</span>
+              </div>
+            </div>
           </div>
           
           <div class="quick-actions">
@@ -248,6 +328,129 @@
                 </svg>
                 <span>New Subject</span>
               </button>
+              <button class="action-btn" onclick="navigateToView('errors')">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="12" y1="8" x2="12" y2="12"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+                <span>System Errors</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Engagement Summary & Viewer Favorites Section -->
+          <div class="engagement-summary-section">
+            <div class="section-header-row">
+              <div>
+                <h2 class="section-title">Viewer Engagement &amp; Favorites</h2>
+                <p class="section-desc">Real-time summary of viewer interactions and what audiences love most</p>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-refresh-engagement" onclick="loadEngagementSummary()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <polyline points="1 20 1 14 7 14"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+                <span>Refresh Insights</span>
+              </button>
+            </div>
+
+            <!-- AI / Analytics Insight Callout -->
+            <div class="engagement-insight-callout" id="engagement-insight-card">
+              <div class="insight-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                </svg>
+              </div>
+              <div class="insight-text">
+                <strong class="insight-heading">Viewer Preference Highlight</strong>
+                <p id="engagement-insight-text">Analyzing viewer trends...</p>
+              </div>
+            </div>
+
+            <!-- 4 Favorite Cards Grid -->
+            <div class="favorite-profiles-grid">
+              <!-- Most Liked Profile Card -->
+              <div class="favorite-card favorite-card-liked" id="card-fav-liked">
+                <div class="favorite-card-badge badge-liked">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+                  </svg>
+                  Most Liked Profile
+                </div>
+                <div class="favorite-profile-content" id="fav-liked-content">
+                  <div class="fav-loading-placeholder">Loading top liked...</div>
+                </div>
+              </div>
+
+              <!-- Most Commented Profile Card -->
+              <div class="favorite-card favorite-card-commented" id="card-fav-commented">
+                <div class="favorite-card-badge badge-commented">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                  </svg>
+                  Most Commented Profile
+                </div>
+                <div class="favorite-profile-content" id="fav-commented-content">
+                  <div class="fav-loading-placeholder">Loading top commented...</div>
+                </div>
+              </div>
+
+              <!-- Most Shared Profile Card -->
+              <div class="favorite-card favorite-card-shared" id="card-fav-shared">
+                <div class="favorite-card-badge badge-shared">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="18" cy="5" r="3"/>
+                    <circle cx="6" cy="12" r="3"/>
+                    <circle cx="18" cy="19" r="3"/>
+                    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+                    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+                  </svg>
+                  Most Shared Profile
+                </div>
+                <div class="favorite-profile-content" id="fav-shared-content">
+                  <div class="fav-loading-placeholder">Loading top shared...</div>
+                </div>
+              </div>
+
+              <!-- Top Overall Profile Card -->
+              <div class="favorite-card favorite-card-overall" id="card-fav-overall">
+                <div class="favorite-card-badge badge-overall">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                  </svg>
+                  Top Overall Favorite
+                </div>
+                <div class="favorite-profile-content" id="fav-overall-content">
+                  <div class="fav-loading-placeholder">Loading overall favorite...</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Two-Column Section: Leaderboard + Recent Engagement Stream -->
+            <div class="engagement-columns-grid">
+              <!-- Engagement Leaderboard -->
+              <div class="engagement-card leaderboard-panel">
+                <div class="panel-header">
+                  <h3>Viewer Favorites Leaderboard</h3>
+                  <span class="panel-tag">Top Profiles by Total Interactions</span>
+                </div>
+                <div class="leaderboard-list" id="engagement-leaderboard-list">
+                  <div class="fav-loading-placeholder">Loading leaderboard...</div>
+                </div>
+              </div>
+
+              <!-- Recent Activity Stream -->
+              <div class="engagement-card activity-panel">
+                <div class="panel-header">
+                  <h3>Recent Engagement Activity</h3>
+                  <span class="panel-tag">Live Stream</span>
+                </div>
+                <div class="activity-feed-list" id="recent-engagement-feed">
+                  <div class="fav-loading-placeholder">Loading live activity...</div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -386,6 +589,13 @@
               </svg>
               Unfeature
             </button>
+            <button class="bulk-btn" data-action="move" title="Move to Subject">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                <polyline points="12 11 12 17 15 14"/>
+              </svg>
+              Move to Subject
+            </button>
             <button class="bulk-btn bulk-btn-danger" data-action="delete" title="Delete">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="3 6 5 6 21 6"/>
@@ -393,7 +603,7 @@
               </svg>
               Delete
             </button>
-            <button class="bulk-btn bulk-btn-clear" onclick="clearSelection(state.currentPage === 'subjects' ? 'subject' : 'user')">
+            <button class="bulk-btn bulk-btn-clear" onclick="clearSelection()">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18"/>
                 <line x1="6" y1="6" x2="18" y2="18"/>
@@ -557,6 +767,13 @@
               <input type="date" id="media-filter-date-from" class="filter-select filter-date" placeholder="From">
               <input type="date" id="media-filter-date-to" class="filter-select filter-date" placeholder="To">
             </div>
+
+            <div class="filter-group media-select-all-group">
+              <label class="media-select-all-label" title="Select all media in view">
+                <input type="checkbox" class="data-checkbox" id="select-all-media" data-type="media">
+                <span>Select All</span>
+              </label>
+            </div>
             
             <button class="btn btn-ghost btn-sm" id="media-clear-filters" style="display: none;">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -572,6 +789,11 @@
           <!-- Media List View (Table) -->
           <div id="media-list-view" class="media-list-view" style="display: none;">
             <div class="media-list-header" id="media-list-header">
+              <div class="media-list-header-cell media-checkbox-cell">
+                <label class="data-checkbox-wrapper" onclick="event.stopPropagation()" title="Select All">
+                  <input type="checkbox" class="data-checkbox" id="select-all-media-list" data-type="media">
+                </label>
+              </div>
               <div class="media-list-header-cell sortable" data-sort="original_url" data-type="media">
                 <span>Filename</span>
                 <span class="sort-indicator"></span>
@@ -610,6 +832,271 @@
           <div id="media-pagination" class="media-pagination-wrapper pagination"></div>
         </section>
 
+        <!-- Traffic Monitoring & Analytics View -->
+        <section id="view-traffic" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1>Traffic Monitoring & Analytics</h1>
+              <p class="view-subtitle">Track profile views, global audience distribution, country traffic bifurcation, and real-time visitor logs.</p>
+            </div>
+          </div>
+
+          <!-- Unified Filter & Search Toolbar (Matches Admin Theme) -->
+          <div class="filter-toolbar">
+            <div class="filter-group">
+              <div class="search-bar">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="traffic-search-input" class="search-input" placeholder="Search IP, profile name, or city..." onkeyup="if(event.key==='Enter') applyTrafficFilters()">
+              </div>
+            </div>
+
+            <div class="filter-group">
+              <select id="traffic-period-select" class="filter-select" onchange="applyTrafficFilters()">
+                <option value="today">Today</option>
+                <option value="7d" selected>Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="all">All Time</option>
+              </select>
+
+              <select id="traffic-filter-country" class="filter-select" onchange="applyTrafficFilters()">
+                <option value="">All Countries</option>
+              </select>
+
+              <select id="traffic-filter-profile" class="filter-select" onchange="applyTrafficFilters()">
+                <option value="">All Profiles</option>
+              </select>
+            </div>
+
+            <div class="filter-group filter-actions">
+              <button class="btn btn-secondary btn-sm" onclick="loadTrafficAnalytics()" title="Refresh Analytics">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+                </svg>
+                Refresh
+              </button>
+              <button class="btn btn-ghost btn-sm" id="traffic-clear-filters" onclick="resetTrafficFilters()">
+                Clear Filters
+              </button>
+            </div>
+          </div>
+
+          <!-- Summary Metric Cards -->
+          <div class="stats-grid traffic-stats-grid">
+            <div class="stat-card">
+              <div class="stat-icon" style="background: rgba(99, 102, 241, 0.12); color: #6366f1;">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-traffic-views">0</span>
+                <span class="stat-label">Total Profile Views</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon" style="background: rgba(16, 185, 129, 0.12); color: #10b981;">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                  <circle cx="9" cy="7" r="4"/>
+                  <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-traffic-visitors">0</span>
+                <span class="stat-label">Unique Visitors (IPs)</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon" style="background: rgba(245, 158, 11, 0.12); color: #f59e0b;">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="2" y1="12" x2="22" y2="12"/>
+                  <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-traffic-countries">0</span>
+                <span class="stat-label">Countries Reached</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon" style="background: rgba(236, 72, 153, 0.12); color: #ec4899;">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-traffic-top-country" style="font-size: 1.25rem;">None yet</span>
+                <span class="stat-label">Top Origin</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon" style="background: rgba(14, 165, 233, 0.12); color: #0ea5e9;">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-traffic-top-referrer" style="font-size: 1.15rem;">None yet</span>
+                <span class="stat-label">Top Referral Site</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Global Country Traffic Distribution Card -->
+          <div class="traffic-table-card">
+            <div class="traffic-card-header">
+              <div>
+                <h3 class="traffic-card-title">Global Country Traffic Distribution</h3>
+                <p class="traffic-card-subtitle">Breakdown of profile views by visitor country origin. Click any country to filter.</p>
+              </div>
+              <span class="badge badge-neutral" id="traffic-country-count-badge" style="font-size: 12px; font-weight: 600;">0 Countries</span>
+            </div>
+            <div style="padding: 20px;">
+              <div id="traffic-country-bars" class="country-bars-container">
+                <!-- Rendered dynamically -->
+              </div>
+            </div>
+            <!-- Country Pagination Controls -->
+            <div class="traffic-card-pagination" id="traffic-country-pagination" style="display: flex;">
+              <span id="traffic-country-pagination-info" class="traffic-card-pagination-info">Showing 0-0 of 0 countries</span>
+              <div class="traffic-card-pagination-buttons">
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-country-prev" onclick="changeCountryPage(-1)" disabled>&larr; Previous</button>
+                <span id="traffic-country-page-indicator" class="traffic-card-page-indicator">Page 1</span>
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-country-next" onclick="changeCountryPage(1)" disabled>Next &rarr;</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Top Referral Websites & Traffic Sources Card -->
+          <div class="traffic-table-card">
+            <div class="traffic-card-header">
+              <div>
+                <h3 class="traffic-card-title">Top Referral Websites & Traffic Sources</h3>
+                <p class="traffic-card-subtitle">Breakdown of traffic by referring websites, search engines, and social media platforms. Click any source to filter.</p>
+              </div>
+              <span class="badge badge-neutral" id="traffic-referrer-count-badge" style="font-size: 12px; font-weight: 600;">0 Sources</span>
+            </div>
+            <div style="padding: 20px;">
+              <div id="traffic-referrer-bars" class="country-bars-container">
+                <!-- Rendered dynamically -->
+              </div>
+            </div>
+            <!-- Referral Pagination Controls -->
+            <div class="traffic-card-pagination" id="traffic-referrer-pagination" style="display: flex;">
+              <span id="traffic-referrer-pagination-info" class="traffic-card-pagination-info">Showing 0-0 of 0 sources</span>
+              <div class="traffic-card-pagination-buttons">
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-referrer-prev" onclick="changeReferrerPage(-1)" disabled>&larr; Previous</button>
+                <span id="traffic-referrer-page-indicator" class="traffic-card-page-indicator">Page 1</span>
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-referrer-next" onclick="changeReferrerPage(1)" disabled>Next &rarr;</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Per-Profile Traffic & Country Bifurcation Card -->
+          <div class="traffic-table-card">
+            <div class="traffic-card-header">
+              <div>
+                <h3 class="traffic-card-title">Per-Profile Views & Country Traffic Bifurcation</h3>
+                <p class="traffic-card-subtitle">Understand country traffic split and total views across each profile (e.g. US 45%, IN 30%).</p>
+              </div>
+            </div>
+            <div class="traffic-table-wrap" id="traffic-profiles-wrap">
+              <table class="traffic-table" id="traffic-profiles-table">
+                <thead>
+                  <tr>
+                    <th style="min-width: 180px;">Profile</th>
+                    <th style="width: 110px;">Period Views</th>
+                    <th style="width: 110px;">All-Time Views</th>
+                    <th style="min-width: 220px;">Country Traffic Bifurcation</th>
+                  </tr>
+                </thead>
+                <tbody id="traffic-profiles-tbody">
+                  <!-- Rendered dynamically -->
+                </tbody>
+              </table>
+            </div>
+            <div id="traffic-profiles-empty" class="traffic-empty-state" style="display: none;">
+              <div class="traffic-empty-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                  <circle cx="12" cy="7" r="4"/>
+                </svg>
+              </div>
+              <h4 class="traffic-empty-title">No Profile Views Yet</h4>
+              <p class="traffic-empty-desc">Once visitors start viewing profiles, breakdown and country percentages will display here.</p>
+            </div>
+            <!-- Per-Profile Pagination Controls -->
+            <div class="traffic-card-pagination" id="traffic-profiles-pagination" style="display: flex;">
+              <span id="traffic-profiles-pagination-info" class="traffic-card-pagination-info">Showing 0-0 of 0 profiles</span>
+              <div class="traffic-card-pagination-buttons">
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-profiles-prev" onclick="changeProfileBifurcationPage(-1)" disabled>&larr; Previous</button>
+                <span id="traffic-profiles-page-indicator" class="traffic-card-page-indicator">Page 1</span>
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-profiles-next" onclick="changeProfileBifurcationPage(1)" disabled>Next &rarr;</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Visitor Access Logs Table Card -->
+          <div class="traffic-table-card">
+            <div class="traffic-card-header">
+              <div>
+                <h3 class="traffic-card-title">Detailed Visitor Access Logs</h3>
+                <p class="traffic-card-subtitle">Real-time individual access logs with IP geolocation, device type, and direct filtering.</p>
+              </div>
+            </div>
+            <div class="traffic-table-wrap" id="traffic-logs-wrap">
+              <table class="traffic-table" id="traffic-logs-table">
+                <thead>
+                  <tr>
+                    <th style="width: 130px;">Timestamp</th>
+                    <th style="min-width: 150px;">Profile Viewed</th>
+                    <th style="width: 125px;">IP Address</th>
+                    <th style="min-width: 130px;">Referral Website</th>
+                    <th style="min-width: 140px;">Country / Location</th>
+                    <th style="width: 90px;">City</th>
+                    <th style="width: 80px;">Device</th>
+                    <th style="width: 80px; text-align: right;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="traffic-logs-tbody">
+                  <!-- Rendered dynamically -->
+                </tbody>
+              </table>
+            </div>
+            <div id="traffic-logs-empty" class="traffic-empty-state" style="display: none;">
+              <div class="traffic-empty-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="12" y1="8" x2="12" y2="12"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+              </div>
+              <h4 class="traffic-empty-title">No Visitor Logs Found</h4>
+              <p class="traffic-empty-desc">No access logs match your current filter criteria or time period.</p>
+            </div>
+            <!-- Pagination Controls -->
+            <div class="traffic-card-pagination" id="traffic-logs-pagination" style="display: flex;">
+              <span id="traffic-logs-pagination-info" class="traffic-card-pagination-info">Showing 0-0 of 0 visits</span>
+              <div class="traffic-card-pagination-buttons">
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-logs-prev" onclick="changeTrafficLogsPage(-1)" disabled>&larr; Previous</button>
+                <span id="traffic-logs-page-indicator" class="traffic-card-page-indicator">Page 1</span>
+                <button type="button" class="traffic-card-pagination-btn" id="traffic-logs-next" onclick="changeTrafficLogsPage(1)" disabled>Next &rarr;</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- AI Configuration View -->
         <section id="view-ai-config" class="view">
           <div class="view-header">
@@ -617,14 +1104,16 @@
               <h1>AI, Cloud Storage & Database Configuration</h1>
               <p class="view-subtitle">Configure Vision LLMs, Face Recognition, Cloud Storage (ImgLink & Catbox), and Supabase PostgreSQL persistence.</p>
             </div>
-            <button class="btn btn-primary" id="btn-save-ai-config" onclick="saveAISettings()">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                <polyline points="17 21 17 13 7 13 7 21"/>
-                <polyline points="7 3 7 8 15 8"/>
-              </svg>
-              Save Configuration
-            </button>
+            <div class="view-header-actions">
+              <button class="btn btn-primary" id="btn-save-ai-config" onclick="saveAISettings()">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                  <polyline points="17 21 17 13 7 13 7 21"/>
+                  <polyline points="7 3 7 8 15 8"/>
+                </svg>
+                Save Configuration
+              </button>
+            </div>
           </div>
 
           <div class="ai-config-grid">
@@ -646,21 +1135,26 @@
                 <div class="form-group">
                   <label class="form-label">Endpoint Preset</label>
                   <select id="llm-preset" class="form-select" onchange="applyLLMPreset(this.value)">
-                    <option value="ollama">Ollama (Local default: http://localhost:11434/v1)</option>
-                    <option value="lmstudio">LM Studio (Local: http://localhost:1234/v1)</option>
-                    <option value="openai">OpenAI (Cloud: https://api.openai.com/v1)</option>
+                    <option value="nvidia-nemotron">NVIDIA NIM: Nemotron Vision Reasoning (Cloud)</option>
+                    <option value="nvidia-llama">NVIDIA NIM: Llama 3.2 11B Vision (Cloud)</option>
+                    <option value="nvidia-stepfun">NVIDIA NIM: StepFun Step-5 (Cloud)</option>
+                    <option value="openrouter">OpenRouter: Llama 3.2 Vision / Multi-Provider (Cloud)</option>
+                    <option value="groq">Groq: Llama 3.2 11B Vision (Ultra-Fast Cloud)</option>
+                    <option value="openai">OpenAI: GPT-4o mini (Cloud)</option>
+                    <option value="ollama">Ollama: Llama 3.2 Vision (Local default: http://localhost:11434/v1)</option>
+                    <option value="lmstudio">LM Studio: Qwen 2.5 VL (Local: http://localhost:1234/v1)</option>
                     <option value="custom">Custom Endpoint</option>
                   </select>
                 </div>
 
                 <div class="form-group">
                   <label class="form-label" for="llm-endpoint">LLM API Endpoint *</label>
-                  <input type="text" id="llm-endpoint" class="form-input" placeholder="http://localhost:11434/v1">
-                  <span class="form-hint">OpenAI-compatible chat completions endpoint (e.g., Ollama, LM Studio, vLLM, OpenAI).</span>
+                  <input type="text" id="llm-endpoint" class="form-input" placeholder="https://integrate.api.nvidia.com/v1">
+                  <span class="form-hint">OpenAI-compatible chat completions endpoint (e.g. NVIDIA NIM, OpenRouter, Groq, OpenAI, Ollama).</span>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label" for="llm-api-key">API Key <span class="badge-optional">(Optional for local LLMs)</span></label>
+                  <label class="form-label" for="llm-api-key">API Key <span class="badge-optional">(Required for cloud LLMs like NVIDIA, OpenRouter, Groq, OpenAI)</span></label>
                   <div class="input-with-toggle">
                     <input type="password" id="llm-api-key" class="form-input" placeholder="Leave empty for local Ollama / LM Studio">
                     <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('llm-api-key')">Show</button>
@@ -669,8 +1163,9 @@
 
                 <div class="form-group">
                   <label class="form-label" for="llm-model">Model Name</label>
-                  <input type="text" id="llm-model" class="form-input" placeholder="llama3.2-vision, llava, or gpt-4o">
-                  <span class="form-hint">Must support vision/multimodal input for avatar analysis.</span>
+                  <input type="text" id="llm-model" class="form-input" placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning">
+                  <div id="llm-model-chips" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;"></div>
+                  <span class="form-hint">Must support vision/multimodal input for avatar analysis. Click any chip above to auto-select.</span>
                 </div>
 
                 <div class="form-group">
@@ -763,7 +1258,7 @@
               </div>
             </div>
 
-            <!-- Cloud Media Storage Card (ImgLink.cc & Catbox.moe) -->
+            <!-- Cloud Media Storage Card (Streamtape, Catbox & ImgLink) -->
             <div class="card ai-card">
               <div class="ai-card-header">
                 <div class="ai-card-icon" style="background: rgba(14, 165, 233, 0.15); color: #0ea5e9;">
@@ -772,8 +1267,8 @@
                   </svg>
                 </div>
                 <div>
-                  <h3>Cloud Media Storage (ImgLink & Catbox)</h3>
-                  <p class="ai-card-desc">Offload images to ImgLink.cc and videos to Catbox.moe to prevent Render RAM & ephemeral disk exhaustion.</p>
+                  <h3>Dual Video & Cloud Media Storage (Streamtape, Catbox & ImgLink)</h3>
+                  <p class="ai-card-desc">Streamtape (Primary Video Streaming), Catbox.moe (Secondary Video Backup Dump), and ImgLink.cc (Images & Video First-Frame Posters).</p>
                 </div>
               </div>
 
@@ -781,31 +1276,58 @@
                 <div class="form-group">
                   <label class="form-label" for="storage-provider">Active Storage Engine</label>
                   <select id="storage-provider" class="form-select">
-                    <option value="cloud">Cloud Storage (Images & Posters &rarr; ImgLink.cc, Videos &rarr; Catbox.moe)</option>
+                    <option value="cloud">Cloud Storage (Dual: Streamtape + Catbox Backup, Images &rarr; ImgLink)</option>
                     <option value="local">Local Server Disk (/uploads - Ephemeral on Render)</option>
                   </select>
-                  <span class="form-hint">Cloud mode uses zero local disk and avoids memory exhaustion on Render.</span>
+                  <span class="form-hint">Cloud mode uses zero local disk, dual-uploads videos to Streamtape & Catbox, and generates ImgLink first-frame posters.</span>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label" for="imglink-api-key">ImgLink.cc API Key <span class="badge-optional">(Optional - anonymous works)</span></label>
+                  <label class="form-label" for="streamtape-login">Streamtape API Login (API User) <span class="badge-optional">(Primary Video Provider)</span></label>
+                  <input type="text" id="streamtape-login" class="form-input" placeholder="Enter Streamtape API Login (e.g. 5f8b9...)">
+                  <span class="form-hint">Find your API Login in your <a href="https://streamtape.com/accpanel" target="_blank" style="color: var(--color-primary); text-decoration: underline;">Streamtape Account Panel</a>.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="streamtape-key">Streamtape API Key <span class="badge-optional">(Primary Video Provider)</span></label>
                   <div class="input-with-toggle">
-                    <input type="password" id="imglink-api-key" class="form-input" placeholder="Enter ImgLink API Key">
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('imglink-api-key')">Show</button>
+                    <input type="password" id="streamtape-key" class="form-input" placeholder="Enter Streamtape API Key">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('streamtape-key')">Show</button>
                   </div>
-                  <span class="form-hint">Generated in your <a href="https://imglink.cc/dashboard/api-keys" target="_blank" style="color: var(--color-primary); text-decoration: underline;">ImgLink Dashboard</a>. <strong>Required for remote deletion:</strong> ImgLink API requires an API key to delete images from CDN. If blank, anonymous uploads are used which cannot be deleted via API.</span>
+                  <span class="form-hint">Required for primary streaming uploads and remote video deletion from Streamtape.</span>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label" for="catbox-userhash">Catbox.moe Userhash <span class="badge-optional">(Optional - anonymous works)</span></label>
+                  <label class="form-label" for="catbox-userhash">Catbox.moe Userhash <span class="badge-optional">(Secondary Video Backup Dump)</span></label>
                   <div class="input-with-toggle">
                     <input type="password" id="catbox-userhash" class="form-input" placeholder="Enter Catbox Userhash">
                     <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('catbox-userhash')">Show</button>
                   </div>
-                  <span class="form-hint">Links video uploads to your <a href="https://catbox.moe" target="_blank" style="color: var(--color-primary); text-decoration: underline;">Catbox Account</a> for file deletion management. If blank, anonymous upload is used.</span>
+                  <span class="form-hint">Every video is also saved to Catbox as a secondary backup. Required for authenticated uploads and remote deletion (anonymous uploads disabled).</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="imglink-api-key">ImgLink.cc API Key <span class="badge-optional">(Images & Video First-Frame Posters)</span></label>
+                  <div class="input-with-toggle">
+                    <input type="password" id="imglink-api-key" class="form-input" placeholder="Enter ImgLink API Key">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('imglink-api-key')">Show</button>
+                  </div>
+                  <span class="form-hint">Generated in your <a href="https://imglink.cc/dashboard/api-keys" target="_blank" style="color: var(--color-primary); text-decoration: underline;">ImgLink Dashboard</a>. Required for remote deletion of avatars, photos, and video posters from CDN.</span>
                 </div>
 
                 <div class="ai-card-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary" id="btn-test-streamtape" onclick="testStreamtapeConnection()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="5 3 19 12 5 21 5 3"/>
+                    </svg>
+                    Test Streamtape
+                  </button>
+                  <button type="button" class="btn btn-secondary" id="btn-test-catbox" onclick="testCatboxConnection()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="6 3 20 12 6 21 6 3"/>
+                    </svg>
+                    Test Catbox
+                  </button>
                   <button type="button" class="btn btn-secondary" id="btn-test-imglink" onclick="testImgLinkConnection()">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                       <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
@@ -813,12 +1335,6 @@
                       <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
                     </svg>
                     Test ImgLink
-                  </button>
-                  <button type="button" class="btn btn-secondary" id="btn-test-catbox" onclick="testCatboxConnection()">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <polygon points="6 3 20 12 6 21 6 3"/>
-                    </svg>
-                    Test Catbox
                   </button>
                   <span id="test-storage-result" class="test-result-indicator"></span>
                 </div>
@@ -877,6 +1393,62 @@
                     Run / Sync Schema
                   </button>
                   <span id="test-supabase-result" class="test-result-indicator"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Remote Upload Scheduler Pairing Card -->
+            <div class="card ai-card" id="remote-scheduler-card">
+              <div class="ai-card-header">
+                <div class="ai-card-icon" style="background: rgba(139, 92, 246, 0.15); color: #8b5cf6;">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
+                    <line x1="16" y1="2" x2="16" y2="6"/>
+                    <line x1="8" y1="2" x2="8" y2="6"/>
+                    <line x1="3" y1="10" x2="21" y2="10"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Remote Upload Scheduler Connection</h3>
+                  <p class="ai-card-desc">Allow the standalone desktop Upload Scheduler app to pair remotely using this server's URL and a dedicated connection password.</p>
+                </div>
+              </div>
+
+              <div class="ai-form-body">
+                <div class="form-group">
+                  <label class="form-label" for="scheduler-server-url">Shareable Content Share URL</label>
+                  <div class="input-with-toggle">
+                    <input type="text" id="scheduler-server-url" class="form-input" readonly value="">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="copySchedulerServerUrl()">Copy URL</button>
+                  </div>
+                  <span class="form-hint">Paste this URL into the standalone Upload Scheduler dashboard.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-checkbox" style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+                    <input type="checkbox" id="scheduler-pair-enabled">
+                    <span>Enable Remote Scheduler Connection</span>
+                  </label>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="scheduler-pair-password">Scheduler Connection Password</label>
+                  <div class="input-with-toggle">
+                    <input type="password" id="scheduler-pair-password" class="form-input" placeholder="Enter new password (min 6 chars) or leave blank to keep current">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('scheduler-pair-password')">Show</button>
+                  </div>
+                  <span class="form-hint" id="scheduler-pair-status-hint">Loading pairing status...</span>
+                </div>
+
+                <div class="form-group" id="scheduler-cloud-readiness-box" style="padding: 10px 12px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); font-size: 0.85rem;">
+                  Checking authenticated cloud storage readiness...
+                </div>
+
+                <div class="ai-card-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-primary" id="btn-save-scheduler-pair" onclick="saveSchedulerPairSettings()">
+                    Save Scheduler Connection
+                  </button>
+                  <span id="scheduler-pair-result" class="test-result-indicator"></span>
                 </div>
               </div>
             </div>
@@ -1113,6 +1685,8 @@
                     </div>
                     <div class="navbar-sim-search">Search profiles...</div>
                     <div class="navbar-sim-user">
+                      <div id="simRedirectButtons" class="navbar-sim-redirects"></div>
+                      <span class="sim-home-btn" title="Home"><i class="fas fa-home"></i></span>
                       <div class="sim-avatar-circle">US</div>
                     </div>
                   </div>
@@ -1228,7 +1802,160 @@
                 </div>
               </div>
             </div>
+
+            <!-- Card 3: Sister Websites & Navbar Redirect Buttons -->
+            <div class="card ui-settings-card ui-redirect-links-card">
+              <div class="card-header" style="justify-content: space-between; align-items: center;">
+                <div style="display: flex; align-items: flex-start; gap: 16px;">
+                  <div class="card-icon-badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981;">
+                    <i class="fas fa-external-link-alt" style="font-size: 1.15rem;"></i>
+                  </div>
+                  <div>
+                    <h3 class="card-title">Navbar URL Redirect Buttons (Sister Websites)</h3>
+                    <p class="card-desc">Add clickable icon buttons displayed on the top-right navbar right before the Home button to link visitors to sister websites.</p>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-add-redirect-link" onclick="addRedirectLink()">
+                  <i class="fas fa-plus"></i> Add Redirect Button
+                </button>
+              </div>
+
+              <div class="card-body">
+                <div id="ui-redirect-links-list" class="redirect-links-list">
+                  <!-- Rendered dynamically by renderRedirectLinksEditor() -->
+                </div>
+                <p class="form-hint" style="margin-top: 12px;">
+                  <i class="fas fa-info-circle"></i> Choose an icon preset, enter any FontAwesome class (e.g. <code>fas fa-globe</code>), or upload a custom icon image. Buttons appear in order immediately to the left of the Home icon on the main dashboard. Remember to click <strong>Save Settings</strong> when done.
+                </p>
+              </div>
+            </div>
           </div>
+        </section>
+
+        <!-- System Errors View -->
+        <section id="view-errors" class="view">
+          <div class="view-header">
+            <div class="view-header-left">
+              <h1>System Error Logs</h1>
+              <p class="view-subtitle">Monitor, inspect, and clear runtime errors across uploads, LLM vision, face recognition, and storage</p>
+            </div>
+            <div class="view-header-actions">
+              <button type="button" class="btn btn-secondary" id="btn-refresh-errors" onclick="loadErrorLogs()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <polyline points="1 20 1 14 7 14"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+                <span>Refresh</span>
+              </button>
+              <button type="button" class="btn btn-danger" id="btn-clear-all-errors" onclick="confirmClearAllErrors()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="3 6 5 6 21 6"/>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                </svg>
+                <span>Clear All Errors</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Error Stats Summary Cards -->
+          <div class="stats-grid error-summary-grid">
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-error" style="color: #ef4444; background: rgba(239, 68, 68, 0.1);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="12" y1="8" x2="12" y2="12"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-unresolved-errors">0</span>
+                <span class="stat-label">Unresolved Errors</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-upload-err" style="color: #f59e0b; background: rgba(245, 158, 11, 0.1);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-upload-errors">0</span>
+                <span class="stat-label">Upload Failures</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-llm-err" style="color: #8b5cf6; background: rgba(139, 92, 246, 0.1);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-llm-errors">0</span>
+                <span class="stat-label">AI / Vision Errors</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-icon stat-icon-storage-err" style="color: #06b6d4; background: rgba(6, 182, 212, 0.1);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+                </svg>
+              </div>
+              <div class="stat-content">
+                <span class="stat-value" id="stat-storage-errors">0</span>
+                <span class="stat-label">Cloud Storage Errors</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Error Filter Toolbar -->
+          <div class="filter-toolbar">
+            <div class="filter-group">
+              <div class="search-bar">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="error-search" class="search-input" placeholder="Search errors by message, path, details...">
+              </div>
+            </div>
+            <div class="filter-group">
+              <select id="error-filter-type" class="filter-select" onchange="loadErrorLogs(1)">
+                <option value="all">All Error Types</option>
+                <option value="upload">Upload</option>
+                <option value="llm">AI / Vision LLM</option>
+                <option value="face_api">Face Recognition API</option>
+                <option value="cloud_storage">Cloud Storage</option>
+                <option value="server">Server (500)</option>
+              </select>
+              <select id="error-filter-status" class="filter-select" onchange="loadErrorLogs(1)">
+                <option value="all">All Status</option>
+                <option value="unresolved" selected>Unresolved Only</option>
+                <option value="resolved">Resolved</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Error Logs Container -->
+          <div id="error-logs-container" class="error-logs-container">
+            <div class="loading-state">
+              <svg class="spinner" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10" stroke-opacity="0.25"/>
+                <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/>
+              </svg>
+              <span>Loading error logs...</span>
+            </div>
+          </div>
+
+          <!-- Pagination -->
+          <div id="error-pagination" class="pagination" style="display: none;"></div>
         </section>
       </main>
     </div>
@@ -1518,6 +2245,6 @@
     </div>
   </div>
 
-  <script src="/admin/admin.js?v=2.3"></script>
+  <script src="/admin/admin.js?v=2.7"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { z } = require('zod');
 const config = require('../config');
-const { db, dbRun, dbGet, dbAll } = require('../db');
+const { db, dbRun, dbGet, dbAll, logSystemError } = require('../db');
 const { userAuth, optionalAuth, getUserById } = require('../middleware/userAuth');
 const asyncHandler = require('../middleware/errors').asyncHandler;
 const aiService = require('../utils/aiService');
@@ -25,6 +25,23 @@ const {
 } = require('../utils/security');
 
 const router = express.Router();
+
+/**
+ * Record user session activity for admin activity logs without blocking auth flow.
+ */
+async function recordUserSession(userId, req) {
+  try {
+    const ipAddress = (req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || '').slice(0, 100);
+    const userAgent = (req.headers['user-agent'] || '').slice(0, 500);
+    await dbRun(
+      `INSERT INTO user_sessions (user_id, ip_address, user_agent, created_at)
+       VALUES (?, ?, ?, datetime('now'))`,
+      [userId, ipAddress, userAgent]
+    );
+  } catch (err) {
+    console.warn('[User Session] Failed to record session:', err.message);
+  }
+}
 
 // POST /api/user/register
 router.post('/register', asyncHandler(async (req, res) => {
@@ -73,6 +90,8 @@ router.post('/register', asyncHandler(async (req, res) => {
     sameSite: 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
   });
+
+  await recordUserSession(userId, req);
 
   res.status(201).json({
     user: {
@@ -124,6 +143,8 @@ router.post('/login', asyncHandler(async (req, res) => {
     sameSite: 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
   });
+
+  await recordUserSession(user.id, req);
 
   res.json({
     user: {
@@ -1011,17 +1032,20 @@ function parseAvatarUpload(req, folderName = null) {
             const settings = await aiService.getAISettings();
             if (settings.storage_provider === 'cloud') {
               try {
-                const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName);
+                const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName, 3);
                 if (cloudResult && cloudResult.url) {
                   return resolveFile(cloudResult.url);
                 }
+                throw new Error('ImgLink did not return an image URL');
               } catch (cloudErr) {
-                console.warn('[User Avatar Upload] ImgLink failed, falling back to local:', cloudErr.message);
+                console.error('[User Avatar Upload] ImgLink upload failed after 3 retries:', cloudErr.message);
+                logSystemError('upload', `User avatar upload failed on ImgLink after 3 retries: ${cloudErr.message}`, { filename, error: cloudErr.message }, req.originalUrl || '/api/user/avatar');
+                return rejectFile(new Error(`Avatar upload failed on ImgLink after 3 retries: ${cloudErr.message}`));
               }
+            } else {
+              const result = await processImage(jpgBuffer, 'avatar', jpgFilename);
+              return resolveFile(result.url);
             }
-
-            const result = await processImage(jpgBuffer, 'avatar', jpgFilename);
-            resolveFile(result.url);
           } catch (err) {
             rejectFile(err);
           }
@@ -1107,12 +1131,21 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
           const type = isImage ? 'image' : 'video';
           try {
             let originalUrl = '';
+            let backupUrl = '';
+            let streamtapeId = '';
+            let catboxId = '';
+            let streamtapeUrl = '';
             let thumbUrl = '';
             let storageProvider = 'local';
             let externalId = '';
+            let fileSize = buffer.length;
 
             const settings = await aiService.getAISettings();
             const useCloud = settings.storage_provider === 'cloud';
+            let localPath = '';
+            let streamtapeStatus = '';
+            let catboxStatus = '';
+            let warning = null;
 
             if (isImage) {
               // Automatically convert any uploaded image to optimized JPEG in memory
@@ -1122,57 +1155,75 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
 
               if (useCloud) {
                 try {
-                  const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName);
+                  // Cloud image upload: ImgLink.cc only with 3 retries, no fallback
+                  const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName, 3);
                   originalUrl = cloudResult.url;
                   thumbUrl = cloudResult.thumb_url;
                   externalId = cloudResult.id || '';
                   storageProvider = 'imglink';
                 } catch (cloudErr) {
-                  console.warn('[User Media Upload] ImgLink failed, falling back to local:', cloudErr.message);
+                  const errMsg = `Image upload failed for "${filename}" on ImgLink after 3 retries: ${cloudErr.message}`;
+                  console.error(`[User Media Upload] ${errMsg}`);
+                  logSystemError('upload', errMsg, { filename, error: cloudErr.message }, `/api/user/my-subjects/${subjectId}/media`);
+                  files.push({
+                    error: errMsg,
+                    filename
+                  });
+                  fileCount++;
+                  resolveFile();
+                  return;
                 }
-              }
-
-              if (!originalUrl) {
+              } else {
                 const original = await processImage(jpgBuffer, 'original', jpgFilename);
                 const thumb = await processImage(jpgBuffer, 'thumb', jpgFilename);
                 originalUrl = original.url;
                 thumbUrl = thumb.url;
+                storageProvider = 'local';
               }
             } else {
               if (useCloud) {
-                try {
-                  const catboxResult = await cloudStorage.uploadVideoToCatbox(buffer, filename);
-                  originalUrl = catboxResult.url;
-                  storageProvider = 'catbox';
-                  externalId = catboxResult.filename || '';
+                const dualRes = await cloudStorage.uploadVideoDual(buffer, filename, mimeType || 'video/mp4', folderName);
+                originalUrl = dualRes.original_url;
+                backupUrl = dualRes.backup_url;
+                streamtapeId = dualRes.streamtape_id;
+                catboxId = dualRes.catbox_id;
+                streamtapeUrl = dualRes.streamtape_url;
+                thumbUrl = dualRes.thumb_url;
+                storageProvider = dualRes.storage_provider;
+                externalId = streamtapeId || catboxId || '';
+                fileSize = dualRes.file_size || buffer.length;
+                streamtapeStatus = dualRes.streamtape_status;
+                catboxStatus = dualRes.catbox_status;
 
-                  try {
-                    const { extractVideoFirstFrame } = require('../utils/aiService');
-                    const thumbsDir = path.join(config.UPLOADS_DIR, 'thumbs');
-                    if (!fs.existsSync(thumbsDir)) fs.mkdirSync(thumbsDir, { recursive: true });
-
-                    const tempExt = path.extname(filename).toLowerCase() || '.mp4';
-                    const tempVideoName = `upload_tmp_${Date.now()}${tempExt}`;
-                    const tempVideoPath = path.join(thumbsDir, tempVideoName);
-                    await fs.promises.writeFile(tempVideoPath, buffer);
-
-                    const frameRes = extractVideoFirstFrame(tempVideoPath);
-                    await fs.promises.unlink(tempVideoPath).catch(() => {});
-
-                    if (frameRes && frameRes.filePath && fs.existsSync(frameRes.filePath)) {
-                      const frameBuf = await fs.promises.readFile(frameRes.filePath);
-                      const posterCloud = await cloudStorage.uploadImageToImgLink(frameBuf, path.basename(frameRes.filePath), 'image/jpeg', null, folderName);
-                      thumbUrl = posterCloud.thumb_url || posterCloud.url || frameRes.url;
-                    }
-                  } catch (pErr) {
-                    console.warn('Video poster cloud upload error:', pErr.message);
-                  }
-                } catch (catboxErr) {
-                  console.warn('[User Media Upload] Catbox failed, falling back to local:', catboxErr.message);
+                // Never create any local copy (video or thumbnail) when cloud storage is enabled
+                if (streamtapeStatus === 'failed' && catboxStatus === 'failed') {
+                  const errMsg = `Video upload failed for "${filename}" on both Streamtape & Catbox.moe after 3 retries.`;
+                  console.error(`[User Media Upload] ${errMsg}`);
+                  logSystemError('upload', errMsg, { filename, streamtapeError: dualRes.streamtape_error, catboxError: dualRes.catbox_error }, `/api/user/my-subjects/${subjectId}/media`);
+                  files.push({ error: errMsg, filename });
+                  fileCount++;
+                  resolveFile();
+                  return;
                 }
-              }
 
-              if (!originalUrl) {
+                if (streamtapeStatus === 'ready' && catboxStatus === 'failed') {
+                  if (streamtapeId) {
+                    await cloudStorage.deleteFromStreamtape(streamtapeId).catch(() => {});
+                  }
+                  const errMsg = `Video upload failed for "${filename}": Catbox.moe failed after 3 retries (cannot replicate back from Streamtape when cloud storage is enabled).`;
+                  console.error(`[User Media Upload] ${errMsg}`);
+                  logSystemError('upload', errMsg, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/user/my-subjects/${subjectId}/media`);
+                  files.push({ error: errMsg, filename });
+                  fileCount++;
+                  resolveFile();
+                  return;
+                }
+
+                if (streamtapeStatus === 'failed' && catboxStatus === 'ready') {
+                  warning = `Video uploaded to Catbox.moe, but Streamtape failed after 3 retries.`;
+                  logSystemError('upload', warning, { filename, streamtapeError: dualRes.streamtape_error, catboxUrl: backupUrl }, `/api/user/my-subjects/${subjectId}/media`);
+                }
+              } else {
                 const ext = path.extname(filename).toLowerCase();
                 const newFilename = generateFilename(filename, 'video-');
                 const videosDir = path.join(config.UPLOADS_DIR, 'videos');
@@ -1182,6 +1233,10 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
                 const videoPath = path.join(videosDir, newFilename);
                 await fs.promises.writeFile(videoPath, buffer);
                 originalUrl = `/uploads/videos/${newFilename}`;
+                localPath = originalUrl;
+                storageProvider = 'local';
+                streamtapeStatus = 'none';
+                catboxStatus = 'none';
 
                 const { generateVideoPoster } = require('../utils/thumbs');
                 const posterFilename = newFilename.replace(ext, '.jpg');
@@ -1198,13 +1253,13 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
             const sortOrder = (maxOrder?.max_order || 0) + 1 + fileCount;
 
             const result = await dbRun(
-              `INSERT INTO media (subject_id, user_id, type, original_url, thumb_url, caption, sort_order, storage_provider, external_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-              [subjectId, userId, type, originalUrl, thumbUrl, fieldCaption, sortOrder, storageProvider, externalId]
+              `INSERT INTO media (subject_id, user_id, type, original_url, backup_url, streamtape_id, catbox_id, streamtape_url, thumb_url, caption, sort_order, storage_provider, external_id, file_size, local_path, streamtape_status, catbox_status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+              [subjectId, userId, type, originalUrl, backupUrl, streamtapeId, catboxId, streamtapeUrl, thumbUrl, fieldCaption, sortOrder, storageProvider, externalId, fileSize, localPath || '', streamtapeStatus || '', catboxStatus || '']
             );
 
             const media = await dbGet('SELECT * FROM media WHERE id = ?', [result.lastID]);
-            files.push({ success: true, media });
+            files.push({ success: true, media, warning });
           } catch (err) {
             console.error('Media processing error:', err);
             files.push({ error: `Failed to process: ${filename}` });
@@ -1329,7 +1384,7 @@ router.get('/my-subjects', userAuth, asyncHandler(async (req, res) => {
 
   for (const s of subjects) {
     s.recent_media = await dbAll(
-      'SELECT id, type, original_url, thumb_url, caption, created_at FROM media WHERE subject_id = ? ORDER BY sort_order ASC, created_at DESC LIMIT 6',
+      'SELECT id, type, original_url, thumb_url, caption, created_at FROM media WHERE subject_id = ? ORDER BY created_at DESC, id DESC LIMIT 6',
       [s.id]
     );
   }
@@ -1472,7 +1527,7 @@ router.get('/my-subjects/:id/media', userAuth, asyncHandler(async (req, res) => 
       (SELECT COUNT(*) FROM comments WHERE media_id = m.id) as comment_count
     FROM media m
     WHERE m.subject_id = ?
-    ORDER BY m.sort_order ASC, m.created_at DESC
+    ORDER BY m.created_at DESC, m.id DESC
   `, [id]);
 
   res.json({ media });
@@ -1488,11 +1543,28 @@ router.post('/my-subjects/:id/media', userAuth, asyncHandler(async (req, res) =>
 
   const files = await parseUserMediaUpload(req, id, req.user.id, subject.name);
   const successes = files.filter(f => f.success && f.media?.id);
+  const errors = files.filter(f => f.error);
   const mediaIds = successes.map(f => f.media.id);
   if (mediaIds.length > 0) {
     aiWorker.queueTwoStageUploadCheck(id, mediaIds);
   }
-  res.json({ success: true, files });
+
+  if (successes.length === 0 && errors.length > 0) {
+    return res.status(400).json({
+      success: false,
+      error: errors[0].error,
+      errors,
+      files
+    });
+  }
+
+  res.json({
+    success: true,
+    files,
+    uploaded: successes.map(f => ({ ...f.media, warning: f.warning })),
+    warnings: successes.filter(f => f.warning).map(f => f.warning),
+    errors
+  });
 }));
 
 // DELETE /api/user/my-subjects/:id/media/:mediaId - Delete media from user profile
@@ -1711,7 +1783,7 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
 
   for (const s of subjects) {
     s.preview_media = await dbAll(
-      'SELECT id, type, original_url, thumb_url, caption FROM media WHERE subject_id = ? ORDER BY sort_order ASC, created_at DESC LIMIT 3',
+      'SELECT id, type, original_url, thumb_url, caption FROM media WHERE subject_id = ? ORDER BY created_at DESC, id DESC LIMIT 3',
       [s.id]
     );
   }

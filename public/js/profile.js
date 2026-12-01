@@ -91,7 +91,8 @@
       elements.authButtons.classList.add('hidden');
       elements.userMenu.classList.remove('hidden');
       
-      const avatar = currentUser.avatar_url || Auth.getInitialsAvatar(currentUser.username);
+      const hasCustom = currentUser.avatar_url && !currentUser.avatar_url.includes('default.svg') && !currentUser.avatar_url.includes('placeholder-avatar');
+      const avatar = hasCustom ? currentUser.avatar_url : Auth.getInitialsAvatar(currentUser.username);
       elements.userAvatar.src = avatar;
       elements.userName.textContent = currentUser.username;
       
@@ -138,8 +139,13 @@
    * Render profile data
    */
   function renderProfile(user) {
-    const avatar = user.avatar_url || Auth.getInitialsAvatar(user.username);
+    const hasCustom = user.avatar_url && !user.avatar_url.includes('default.svg') && !user.avatar_url.includes('placeholder-avatar');
+    const avatar = hasCustom ? user.avatar_url : Auth.getInitialsAvatar(user.username);
     elements.profileAvatar.src = avatar;
+    elements.profileAvatar.onerror = function() {
+      this.onerror = null;
+      this.src = Auth.getInitialsAvatar(user.username);
+    };
     if (user.display_name) {
       elements.profileUsername.innerHTML = `${escapeHtml(user.display_name)} <span style="font-size: 0.95rem; font-weight: normal; color: var(--text-muted, #94a3b8); margin-left: 6px;">@${escapeHtml(user.username)}</span>`;
     } else {
@@ -506,7 +512,8 @@
       const data = await res.json();
       currentUser = data.user;
       renderProfile(currentUser);
-      elements.userAvatar.src = data.user.avatar_url || Auth.getInitialsAvatar(currentUser.username);
+      const hasCustomNew = data.user.avatar_url && !data.user.avatar_url.includes('default.svg') && !data.user.avatar_url.includes('placeholder-avatar');
+      elements.userAvatar.src = hasCustomNew ? data.user.avatar_url : Auth.getInitialsAvatar(currentUser.username);
       showToast('Avatar updated!', 'success');
     } catch (err) {
       showToast(err.message || 'Upload failed', 'error');

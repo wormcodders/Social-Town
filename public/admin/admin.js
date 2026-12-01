@@ -149,6 +149,22 @@ function showDashboard() {
   }
 }
 
+function toggleAdminSidebar(open) {
+  const sidebar = $('#admin-sidebar') || $('.sidebar');
+  const backdrop = $('#sidebar-backdrop');
+  if (sidebar) {
+    if (typeof open === 'boolean') {
+      sidebar.classList.toggle('open', open);
+    } else {
+      sidebar.classList.toggle('open');
+    }
+  }
+  if (backdrop && sidebar) {
+    backdrop.classList.toggle('active', sidebar.classList.contains('open'));
+  }
+}
+window.toggleAdminSidebar = toggleAdminSidebar;
+
 function showView(viewName) {
   state.view = viewName;
   state.currentPage = viewName;
@@ -156,6 +172,25 @@ function showView(viewName) {
     history.replaceState(null, '', '#' + viewName);
   }
   
+  // Reset all scroll offsets on window, document, body, and main container
+  window.scrollTo(0, 0);
+  document.documentElement.scrollLeft = 0;
+  document.documentElement.scrollTop = 0;
+  document.body.scrollLeft = 0;
+  document.body.scrollTop = 0;
+  
+  const mainContent = document.querySelector('.main-content');
+  if (mainContent) {
+    mainContent.scrollTop = 0;
+    mainContent.scrollLeft = 0;
+  }
+  
+  // Close mobile sidebar on navigation
+  toggleAdminSidebar(false);
+  
+  // Clear bulk selection on navigation
+  if (typeof clearSelection === 'function') clearSelection();
+
   $$('.view').forEach(v => v.classList.remove('active'));
   $('#view-' + viewName)?.classList.add('active');
   
@@ -170,14 +205,28 @@ function openModal(modalId) {
 }
 
 function closeModal(modalId) {
+  if (modalId === 'media-detail-modal') {
+    closeMediaDetailModal();
+    return;
+  }
   $('#' + modalId)?.classList.remove('active');
 }
+
+function closeMediaDetailModal() {
+  const modals = document.querySelectorAll('#media-detail-modal, .media-detail-modal');
+  modals.forEach(m => {
+    m.classList.remove('active');
+    m.remove();
+  });
+}
+window.closeMediaDetailModal = closeMediaDetailModal;
 
 // ─── Data Loading ───────────────────────────────────────
 async function loadViewData(viewName) {
   switch (viewName) {
     case 'overview':
       await loadStats();
+      await loadEngagementSummary();
       break;
     case 'subjects':
       await loadSubjects();
@@ -197,12 +246,18 @@ async function loadViewData(viewName) {
     case 'alerts':
       if (typeof loadFacialAlerts === 'function') await loadFacialAlerts();
       break;
+    case 'traffic':
+      if (typeof loadTrafficAnalytics === 'function') await loadTrafficAnalytics();
+      break;
     case 'ai-config':
       if (typeof loadAISettings === 'function') await loadAISettings();
       if (typeof loadAIAlerts === 'function') await loadAIAlerts();
       break;
     case 'ui-settings':
       if (typeof loadUISettings === 'function') await loadUISettings();
+      break;
+    case 'errors':
+      await loadErrorLogs();
       break;
   }
 }
@@ -216,9 +271,518 @@ async function loadStats() {
     animateNumber($('#stat-subjects'), stats.subjects || 0);
     animateNumber($('#stat-media'), stats.media || 0);
     animateNumber($('#stat-likes'), stats.likes || 0);
+    animateNumber($('#stat-comments'), stats.comments || 0);
+    animateNumber($('#stat-shares'), stats.shares || 0);
+    
+    updateErrorBadge(stats.unresolved_errors || 0);
   } catch (err) {
     console.error('Failed to load stats:', err);
   }
+}
+
+// ─── Engagement Summary & Viewer Favorites Controller ──
+function formatTimeAgo(dateInput) {
+  if (!dateInput) return 'just now';
+  const date = new Date(dateInput);
+  const now = new Date();
+  const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
+  if (diffSec < 60) return `${Math.max(1, diffSec)}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return date.toLocaleDateString();
+}
+
+/**
+ * Generates a colorful initial avatar SVG data URI for users or anonymous viewers
+ */
+function getInitialsAvatar(name, size = 64) {
+  const cleanName = (name || 'Viewer').trim();
+  const parts = cleanName.split(/\s+/).filter(Boolean);
+  let initials = '';
+  if (parts.length >= 2) {
+    initials = (parts[0][0] + parts[1][0]).toUpperCase();
+  } else if (cleanName.length > 0) {
+    initials = cleanName.slice(0, 1).toUpperCase();
+  } else {
+    initials = 'V';
+  }
+
+  let hash = 0;
+  for (let i = 0; i < cleanName.length; i++) {
+    hash = cleanName.charCodeAt(i) + ((hash << 5) - hash);
+  }
+
+  const colors = [
+    ['#6366f1', '#4f46e5'],
+    ['#ec4899', '#db2777'],
+    ['#3b82f6', '#2563eb'],
+    ['#10b981', '#059669'],
+    ['#f59e0b', '#d97706'],
+    ['#8b5cf6', '#7c3aed'],
+    ['#06b6d4', '#0891b2'],
+    ['#f43f5e', '#e11d48'],
+    ['#14b8a6', '#0d9488'],
+    ['#a855f7', '#9333ea'],
+  ];
+
+  const pair = colors[Math.abs(hash) % colors.length];
+  const gradId = 'g_' + (Math.abs(hash) % colors.length);
+  const fontSize = initials.length > 1 ? Math.round(size * 0.42) : Math.round(size * 0.48);
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+    <defs>
+      <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="${pair[0]}"/>
+        <stop offset="100%" stop-color="${pair[1]}"/>
+      </linearGradient>
+    </defs>
+    <circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="url(#${gradId})"/>
+    <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="${fontSize}" font-weight="700">${initials}</text>
+  </svg>`;
+
+  return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+}
+window.getInitialsAvatar = getInitialsAvatar;
+
+function isCustomAvatar(url) {
+  if (!url || typeof url !== 'string') return false;
+  const s = url.trim().toLowerCase();
+  if (!s || s === 'null' || s === 'undefined') return false;
+  if (s.includes('default.svg') || s.includes('placeholder-avatar') || s.includes('default-avatar')) return false;
+  return true;
+}
+window.isCustomAvatar = isCustomAvatar;
+
+async function loadEngagementSummary() {
+  try {
+    const data = await api('/api/admin/engagement-summary');
+    if (!data) return;
+
+    // Render Insight Callout
+    const insightEl = $('#engagement-insight-text');
+    if (insightEl) {
+      insightEl.textContent = data.summary_insight || 'No engagement recorded yet.';
+    }
+
+    // Helper to render a favorite card's profile content
+    function renderFavContent(profile, statLabel, count, statClass = 'badge-liked') {
+      if (!profile || !profile.name) {
+        return `
+          <div class="fav-empty-state">
+            <span class="fav-empty-icon">📊</span>
+            <span>No data yet</span>
+          </div>
+        `;
+      }
+      const fallback = getInitialsAvatar(profile.name || 'Profile');
+      const avatarSrc = isCustomAvatar(profile.avatar_url) ? profile.avatar_url : fallback;
+      const countryStr = profile.country ? `<span class="fav-country">${escapeHtml(profile.country)}</span>` : '';
+      return `
+        <div class="fav-profile-box">
+          <img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(profile.name)}" class="fav-avatar" onerror="this.onerror=null;this.src=getInitialsAvatar('${escapeHtml(profile.name || 'Profile').replace(/'/g, "\\'")}')" />
+          <div class="fav-info">
+            <div class="fav-name-row">
+              <a href="/subject/${encodeURIComponent(profile.slug || profile.id)}" target="_blank" class="fav-profile-link" title="Open public profile">
+                ${escapeHtml(profile.name)}
+              </a>
+              ${countryStr}
+            </div>
+            <div class="fav-score-row">
+              <span class="fav-count-pill ${statClass}">${count} ${statLabel}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 1. Most Liked
+    const likedEl = $('#fav-liked-content');
+    if (likedEl) {
+      const p = data.favorites?.most_liked;
+      const count = p ? (p.count || 0) : 0;
+      likedEl.innerHTML = renderFavContent(p, 'Likes', count, 'badge-liked');
+    }
+
+    // 2. Most Commented
+    const commEl = $('#fav-commented-content');
+    if (commEl) {
+      const p = data.favorites?.most_commented;
+      const count = p ? (p.count || 0) : 0;
+      commEl.innerHTML = renderFavContent(p, 'Comments', count, 'badge-commented');
+    }
+
+    // 3. Most Shared
+    const sharedEl = $('#fav-shared-content');
+    if (sharedEl) {
+      const p = data.favorites?.most_shared;
+      const count = p ? (p.count || 0) : 0;
+      sharedEl.innerHTML = renderFavContent(p, 'Shares', count, 'badge-shared');
+    }
+
+    // 4. Top Overall Favorite
+    const overallEl = $('#fav-overall-content');
+    if (overallEl) {
+      const p = data.favorites?.top_overall;
+      if (!p || Number(p.total_score || 0) === 0) {
+        overallEl.innerHTML = `
+          <div class="fav-empty-state">
+            <span class="fav-empty-icon">⭐</span>
+            <span>No interactions recorded yet</span>
+          </div>
+        `;
+      } else {
+        const fallback = getInitialsAvatar(p.name || 'Profile');
+        const avatarSrc = isCustomAvatar(p.avatar_url) ? p.avatar_url : fallback;
+        const countryStr = p.country ? `<span class="fav-country">${escapeHtml(p.country)}</span>` : '';
+        overallEl.innerHTML = `
+          <div class="fav-profile-box">
+            <img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(p.name)}" class="fav-avatar" onerror="this.onerror=null;this.src=getInitialsAvatar('${escapeHtml(p.name || 'Profile').replace(/'/g, "\\'")}')" />
+            <div class="fav-info">
+              <div class="fav-name-row">
+                <a href="/subject/${encodeURIComponent(p.slug || p.id)}" target="_blank" class="fav-profile-link" title="Open public profile">
+                  ${escapeHtml(p.name)}
+                </a>
+                ${countryStr}
+              </div>
+              <div class="fav-breakdown-row">
+                <span class="fav-score-total">⭐ ${p.total_score} Total</span>
+                <span class="fav-mini-stat">❤️ ${p.likes}</span>
+                <span class="fav-mini-stat">💬 ${p.comments}</span>
+                <span class="fav-mini-stat">🔄 ${p.shares}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    // 5. Render Leaderboard List (Top 5)
+    const lbContainer = $('#engagement-leaderboard-list');
+    if (lbContainer) {
+      const topList = (data.rankings?.top_overall || []).slice(0, 5);
+      if (topList.length === 0 || Number(topList[0]?.total_score || 0) === 0) {
+        lbContainer.innerHTML = '<div class="fav-empty-state"><span>No leaderboard data yet</span></div>';
+      } else {
+        const maxScore = Math.max(1, ...topList.map(t => Number(t.total_score || 0)));
+        const medals = ['🥇', '🥈', '🥉', '4', '5'];
+        lbContainer.innerHTML = topList.map((item, idx) => {
+          const score = Number(item.total_score || 0);
+          const percent = Math.min(100, Math.round((score / maxScore) * 100));
+          const fallback = getInitialsAvatar(item.name || 'Profile');
+          const avatar = isCustomAvatar(item.avatar_url) ? item.avatar_url : fallback;
+          return `
+            <div class="leaderboard-item">
+              <div class="lb-rank rank-${idx + 1}">${medals[idx]}</div>
+              <img src="${escapeHtml(avatar)}" alt="${escapeHtml(item.name)}" class="lb-avatar" onerror="this.onerror=null;this.src=getInitialsAvatar('${escapeHtml(item.name || 'Profile').replace(/'/g, "\\'")}')" />
+              <div class="lb-details">
+                <div class="lb-top-line">
+                  <span class="lb-name">${escapeHtml(item.name)}</span>
+                  <span class="lb-score"><strong>${score}</strong> interactions</span>
+                </div>
+                <div class="lb-bar-bg">
+                  <div class="lb-bar-fill" style="width: ${percent}%;"></div>
+                </div>
+                <div class="lb-sub-counts">
+                  <span>${item.likes} likes</span> &bull; 
+                  <span>${item.comments} comments</span> &bull; 
+                  <span>${item.shares} shares</span>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    // 6. Render Recent Engagement Stream
+    const feedContainer = $('#recent-engagement-feed');
+    if (feedContainer) {
+      const stream = data.recent_engagements || [];
+      if (stream.length === 0) {
+        feedContainer.innerHTML = '<div class="fav-empty-state"><span>No recent activity recorded</span></div>';
+      } else {
+        feedContainer.innerHTML = stream.map(act => {
+          const isLike = act.activity_type === 'like';
+          const icon = isLike 
+            ? '<span class="act-badge like-icon">❤️</span>'
+            : '<span class="act-badge comment-icon">💬</span>';
+          const rawUserName = (act.user_name || (isLike ? 'Viewer' : 'Guest')).trim();
+          const fallback = getInitialsAvatar(rawUserName);
+          const userAvatar = isCustomAvatar(act.user_avatar) ? act.user_avatar : fallback;
+          const userName = escapeHtml(rawUserName);
+          const subjName = escapeHtml(act.subject_name || 'Profile');
+          const timeAgo = formatTimeAgo(act.created_at);
+          const mediaThumb = act.media_thumb 
+            ? `<img src="${escapeHtml(act.media_thumb)}" class="act-thumb" alt="media" />` 
+            : '';
+          const commentQuote = !isLike && act.comment_text 
+            ? `<div class="act-quote">"${escapeHtml(act.comment_text)}"</div>` 
+            : '';
+
+          return `
+            <div class="activity-feed-item">
+              <div class="act-avatar-wrapper">
+                <img src="${escapeHtml(userAvatar)}" alt="${userName}" class="act-avatar" onerror="this.onerror=null;this.src=getInitialsAvatar('${escapeHtml(rawUserName).replace(/'/g, "\\'")}')" />
+                ${icon}
+              </div>
+              <div class="act-content">
+                <div class="act-headline">
+                  <strong>${userName}</strong>
+                  <span>${isLike ? 'liked media on' : 'commented on'}</span>
+                  <a href="/subject/${encodeURIComponent(act.subject_slug || act.subject_id)}" target="_blank" class="act-subject-link">${subjName}</a>
+                </div>
+                ${commentQuote}
+                <div class="act-meta">
+                  <span class="act-time">${timeAgo}</span>
+                </div>
+              </div>
+              ${mediaThumb}
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+  } catch (err) {
+    console.error('Failed to load engagement summary:', err);
+  }
+}
+window.loadEngagementSummary = loadEngagementSummary;
+
+// ─── System Error Logs Controller ───────────────────────
+if (!state.errors) {
+  state.errors = {
+    page: 1,
+    limit: 15,
+    type: 'all',
+    status: 'unresolved',
+    search: ''
+  };
+}
+
+async function loadErrorLogs(page = 1) {
+  const container = $('#error-logs-container');
+  if (!container) return;
+  container.innerHTML = `
+    <div class="loading-state">
+      <svg class="spinner" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="10" stroke-opacity="0.25"/>
+        <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/>
+      </svg>
+      <span>Loading error logs...</span>
+    </div>
+  `;
+
+  state.errors.page = page;
+  const typeFilter = $('#error-filter-type')?.value || 'all';
+  const statusFilter = $('#error-filter-status')?.value || 'all';
+  const search = $('#error-search')?.value?.trim() || '';
+
+  try {
+    const query = new URLSearchParams({
+      page: String(page),
+      limit: String(state.errors.limit),
+      type: typeFilter,
+      status: statusFilter,
+      search: search
+    });
+
+    const data = await api(`/api/admin/errors?${query.toString()}`);
+    const errors = data.errors || [];
+    const pagination = data.pagination || { total: 0, page: 1, limit: 15, pages: 1 };
+
+    // Update stats counters
+    animateNumber($('#stat-unresolved-errors'), data.unresolved_count || 0);
+    animateNumber($('#stat-upload-errors'), data.type_counts?.upload || 0);
+    animateNumber($('#stat-llm-errors'), data.type_counts?.llm || 0);
+    animateNumber($('#stat-storage-errors'), (data.type_counts?.cloud_storage || 0) + (data.type_counts?.server || 0));
+
+    // Update nav badge & overview counter
+    updateErrorBadge(data.unresolved_count || 0);
+
+    if (errors.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon" style="color: #10b981;">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+              <polyline points="22 4 12 14.01 9 11.01"/>
+            </svg>
+          </div>
+          <h3>No Errors Found</h3>
+          <p>Everything is running smoothly! No error events match the selected criteria.</p>
+        </div>
+      `;
+      const pag = $('#error-pagination');
+      if (pag) pag.style.display = 'none';
+      return;
+    }
+
+    container.innerHTML = errors.map(err => {
+      const typeClass = `error-type-${err.type || 'server'}`;
+      const statusClass = err.status === 'resolved' ? 'status-resolved' : 'status-unresolved';
+      const timeAgo = formatTimeAgo(err.created_at);
+      const isResolved = err.status === 'resolved';
+
+      let detailsHtml = '';
+      if (err.details && err.details.trim()) {
+        detailsHtml = `
+          <div class="error-details-wrapper">
+            <button type="button" class="btn-toggle-details" onclick="toggleErrorDetails(${err.id})">
+              <span>View Technical Details</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </button>
+            <div id="error-details-${err.id}" class="error-details-content" style="display: none;">
+              <pre><code>${escapeHtml(err.details)}</code></pre>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="error-log-card ${isResolved ? 'card-resolved' : ''}" id="error-card-${err.id}">
+          <div class="error-card-header">
+            <div class="error-tags">
+              <span class="error-tag ${typeClass}">[${escapeHtml((err.type || 'server').toUpperCase())}]</span>
+              <span class="error-status-badge ${statusClass}">${escapeHtml(err.status || 'unresolved')}</span>
+              ${err.path ? `<span class="error-path" title="${escapeHtml(err.path)}">${escapeHtml(err.path)}</span>` : ''}
+            </div>
+            <div class="error-actions">
+              ${!isResolved ? `
+                <button type="button" class="btn btn-sm btn-ghost btn-resolve" onclick="resolveError(${err.id})" title="Mark as Resolved">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="20 6 9 17 4 12"/>
+                  </svg>
+                  <span>Resolve</span>
+                </button>
+              ` : ''}
+              <button type="button" class="btn btn-sm btn-ghost btn-clear-single" onclick="clearError(${err.id})" title="Delete this error record">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="3 6 5 6 21 6"/>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                </svg>
+                <span>Clear</span>
+              </button>
+            </div>
+          </div>
+          <div class="error-card-body">
+            <div class="error-message-text">${escapeHtml(err.message)}</div>
+            ${detailsHtml}
+          </div>
+          <div class="error-card-footer">
+            <span class="error-timestamp">Logged: ${timeAgo} (${new Date(err.created_at).toLocaleString()})</span>
+            <span class="error-id">ID: #${err.id}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    renderErrorPagination(pagination);
+
+  } catch (err) {
+    console.error('Failed to load error logs:', err);
+    container.innerHTML = `
+      <div class="error-state">
+        <p>Failed to load error logs: ${escapeHtml(err.message)}</p>
+        <button class="btn btn-secondary btn-sm" onclick="loadErrorLogs()">Retry</button>
+      </div>
+    `;
+  }
+}
+window.loadErrorLogs = loadErrorLogs;
+
+function toggleErrorDetails(id) {
+  const el = $(`#error-details-${id}`);
+  if (el) {
+    const isHidden = el.style.display === 'none';
+    el.style.display = isHidden ? 'block' : 'none';
+  }
+}
+window.toggleErrorDetails = toggleErrorDetails;
+
+async function resolveError(id) {
+  try {
+    await api(`/api/admin/errors/${id}/resolve`, { method: 'POST' });
+    showToast('Error marked as resolved');
+    await loadErrorLogs(state.errors.page);
+    loadStats();
+  } catch (err) {
+    showToast(err.message || 'Failed to resolve error', 'error');
+  }
+}
+window.resolveError = resolveError;
+
+async function clearError(id) {
+  try {
+    await api(`/api/admin/errors/${id}`, { method: 'DELETE' });
+    showToast('Error log deleted');
+    await loadErrorLogs(state.errors.page);
+    loadStats();
+  } catch (err) {
+    showToast(err.message || 'Failed to clear error', 'error');
+  }
+}
+window.clearError = clearError;
+
+async function confirmClearAllErrors() {
+  const typeFilter = $('#error-filter-type')?.value || 'all';
+  const label = typeFilter !== 'all' ? `${typeFilter} errors` : 'all system errors';
+  if (!confirm(`Are you sure you want to clear ${label}? This will permanently delete these error records.`)) {
+    return;
+  }
+
+  try {
+    const res = await api('/api/admin/errors/clear-all', {
+      method: 'POST',
+      body: JSON.stringify({ type: typeFilter })
+    });
+    showToast(`Successfully cleared ${res.changes || 0} error records`);
+    await loadErrorLogs(1);
+    loadStats();
+  } catch (err) {
+    showToast(err.message || 'Failed to clear errors', 'error');
+  }
+}
+window.confirmClearAllErrors = confirmClearAllErrors;
+
+function updateErrorBadge(count) {
+  const num = Number(count) || 0;
+  const badge = $('#errors-nav-badge');
+  if (badge) {
+    badge.textContent = num > 99 ? '99+' : String(num);
+    badge.style.display = num > 0 ? 'inline-flex' : 'none';
+  }
+  const ovStat = $('#stat-errors');
+  if (ovStat) {
+    animateNumber(ovStat, num);
+  }
+}
+window.updateErrorBadge = updateErrorBadge;
+
+function renderErrorPagination(p) {
+  const container = $('#error-pagination');
+  if (!container) return;
+  if (p.pages <= 1) {
+    container.style.display = 'none';
+    return;
+  }
+  container.style.display = 'flex';
+  let html = `
+    <button class="pagination-btn" ${p.page <= 1 ? 'disabled' : ''} onclick="loadErrorLogs(${p.page - 1})">
+      &laquo; Prev
+    </button>
+    <span class="pagination-info">Page ${p.page} of ${p.pages} (${p.total} total)</span>
+    <button class="pagination-btn" ${p.page >= p.pages ? 'disabled' : ''} onclick="loadErrorLogs(${p.page + 1})">
+      Next &raquo;
+    </button>
+  `;
+  container.innerHTML = html;
 }
 
 async function loadSubjects(page = 1) {
@@ -309,15 +873,10 @@ function renderSubjectItem(subject) {
   const mediaCount = subject.media_count != null ? subject.media_count : 0;
   const createdAtFormatted = formatDate(subject.created_at);
 
-  const avatar = subject.avatar_url 
-    ? `<img class="data-avatar" src="${subject.avatar_url}" alt="${escapeHtml(subject.name)}" crossorigin="anonymous" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">`
-    : `<div class="data-avatar-placeholder">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M12 2L2 7l10 5 10-5-10-5z"/>
-          <path d="M2 17l10 5 10-5"/>
-          <path d="M2 12l10 5 10-5"/>
-        </svg>
-      </div>`;
+  const subjFallback = getInitialsAvatar(subject.name || 'Profile');
+  const avatar = isCustomAvatar(subject.avatar_url) 
+    ? `<img class="data-avatar" src="${subject.avatar_url}" alt="${escapeHtml(subject.name)}" crossorigin="anonymous" onerror="this.onerror=null;this.src='${subjFallback}'">`
+    : `<img class="data-avatar" src="${subjFallback}" alt="${escapeHtml(subject.name)}">`;
 
   return `
     <div class="data-item subject-item ${isSelected ? 'selected' : ''}" data-id="${subject.id}" onclick="window.location.href='/admin/subject-form.html?id=${subject.id}'" style="cursor: pointer;">
@@ -410,14 +969,10 @@ function renderUserItem(user) {
     statusBadgeText = 'Inactive';
   }
 
-  const avatar = user.avatar_url 
-    ? `<img class="data-avatar" src="${user.avatar_url}" alt="${escapeHtml(user.username)}" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">`
-    : `<div class="data-avatar-placeholder">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
-          <circle cx="12" cy="7" r="4"/>
-        </svg>
-      </div>`;
+  const userFallback = getInitialsAvatar(user.username || 'User');
+  const avatar = isCustomAvatar(user.avatar_url) 
+    ? `<img class="data-avatar" src="${user.avatar_url}" alt="${escapeHtml(user.username)}" onerror="this.onerror=null;this.src='${userFallback}'">`
+    : `<img class="data-avatar" src="${userFallback}" alt="${escapeHtml(user.username)}">`;
 
   return `
     <div class="data-item user-item ${isSelected ? 'selected' : ''}" data-id="${user.id}" onclick="openUserDetail(${user.id})" style="cursor: pointer;">
@@ -761,10 +1316,18 @@ function debounce(fn, delay) {
 }
 
 // ─── Bulk Actions ────────────────────────────────────────
+function getSelection(type) {
+  if (type === 'media') return state.selection.media;
+  if (type === 'subject') return state.selection.subjects;
+  if (type === 'user') return state.selection.users;
+  return state.selection[type] || state.selection[type + 's'] || null;
+}
+
 function handleCheckboxChange(checkbox) {
   const id = String(checkbox.dataset.id);
   const type = checkbox.dataset.type;
-  const selection = state.selection[type + 's'];
+  const selection = getSelection(type);
+  if (!selection) return;
   
   if (checkbox.checked) {
     selection.add(id);
@@ -773,42 +1336,70 @@ function handleCheckboxChange(checkbox) {
     selection.delete(Number(id));
   }
   
-  // Toggle row visual selected class
-  const row = checkbox.closest('.data-item');
-  if (row) {
-    row.classList.toggle('selected', checkbox.checked);
+  // Toggle row/card visual selected class
+  const itemEl = checkbox.closest('.data-item, .media-list-item, .media-grid-item');
+  if (itemEl) {
+    itemEl.classList.toggle('selected', checkbox.checked);
   }
 
+  // Sync checkboxes with the same ID (e.g. if rendered in multiple places)
+  document.querySelectorAll(`.data-checkbox[data-type="${type}"][data-id="${id}"]`).forEach(cb => {
+    if (cb !== checkbox) cb.checked = checkbox.checked;
+  });
+
   // Keep select-all checkbox in sync
-  const items = type === 'subject' ? state.subjects : state.users;
+  const items = type === 'subject' ? state.subjects : type === 'user' ? state.users : state.media;
   const selectAll = $(type === 'media' ? '#select-all-media' : '#select-all-' + type + 's');
-  if (selectAll && items.length > 0) {
+  const selectAllList = type === 'media' ? $('#select-all-media-list') : null;
+  if (items && items.length > 0) {
     const allSelected = items.every(item => selection.has(String(item.id)) || selection.has(item.id));
-    selectAll.checked = allSelected;
+    if (selectAll) selectAll.checked = allSelected;
+    if (selectAllList) selectAllList.checked = allSelected;
+  } else {
+    if (selectAll) selectAll.checked = false;
+    if (selectAllList) selectAllList.checked = false;
   }
   
   updateBulkActionBar(type);
 }
 
 function handleSelectAll(type, selectAllCheckbox) {
-  const items = type === 'subject' ? state.subjects : state.users;
-  const selection = state.selection[type + 's'];
+  const items = type === 'subject' ? state.subjects : type === 'user' ? state.users : state.media;
+  const selection = getSelection(type);
+  if (!selection) return;
   
   if (selectAllCheckbox.checked) {
     items.forEach(item => selection.add(String(item.id)));
   } else {
     selection.clear();
   }
+
+  if (type === 'media') {
+    const s1 = $('#select-all-media');
+    const s2 = $('#select-all-media-list');
+    if (s1 && s1 !== selectAllCheckbox) s1.checked = selectAllCheckbox.checked;
+    if (s2 && s2 !== selectAllCheckbox) s2.checked = selectAllCheckbox.checked;
+  }
   
-  // Re-render the list to show updated selection state
-  const render = type === 'subject' ? () => { renderSubjectsList(); updatePagination('subjects'); } : () => { renderUsersList(); updatePagination('users'); };
-  render();
+  // Re-render the list/grid to show updated selection state
+  if (type === 'subject') {
+    renderSubjectsList();
+    updatePagination('subjects');
+  } else if (type === 'user') {
+    renderUsersList();
+    updatePagination('users');
+  } else if (type === 'media') {
+    renderMedia();
+  }
   updateBulkActionBar(type);
 }
 
 function updateBulkActionBar(type) {
-  const selection = state.selection[type + 's'];
-  const count = selection.size;
+  if (!type) {
+    type = state.currentPage === 'subjects' ? 'subject' : state.currentPage === 'users' ? 'user' : 'media';
+  }
+  const selection = getSelection(type);
+  const count = selection ? selection.size : 0;
   const bar = $('#bulk-action-bar');
   const countEl = $('#bulk-selection-count');
   const typeEl = $('#bulk-selection-type');
@@ -816,7 +1407,44 @@ function updateBulkActionBar(type) {
   if (count > 0) {
     bar?.classList.add('show');
     if (countEl) countEl.textContent = count;
-    if (typeEl) typeEl.textContent = count === 1 ? type : type + 's';
+    if (typeEl) {
+      if (type === 'media') {
+        typeEl.textContent = count === 1 ? 'media item' : 'media items';
+      } else {
+        typeEl.textContent = count === 1 ? type : type + 's';
+      }
+    }
+
+    // Toggle button visibility based on entity type
+    const btnActivate = bar?.querySelector('[data-action="activate"]');
+    const btnDeactivate = bar?.querySelector('[data-action="deactivate"]');
+    const btnFeature = bar?.querySelector('[data-action="feature"]');
+    const btnUnfeature = bar?.querySelector('[data-action="unfeature"]');
+    const btnMove = bar?.querySelector('[data-action="move"]');
+    const btnDelete = bar?.querySelector('[data-action="delete"]');
+
+    if (type === 'media') {
+      if (btnActivate) btnActivate.style.display = 'none';
+      if (btnDeactivate) btnDeactivate.style.display = 'none';
+      if (btnFeature) btnFeature.style.display = 'none';
+      if (btnUnfeature) btnUnfeature.style.display = 'none';
+      if (btnMove) btnMove.style.display = 'inline-flex';
+      if (btnDelete) btnDelete.style.display = 'inline-flex';
+    } else if (type === 'user') {
+      if (btnActivate) btnActivate.style.display = 'inline-flex';
+      if (btnDeactivate) btnDeactivate.style.display = 'inline-flex';
+      if (btnFeature) btnFeature.style.display = 'none';
+      if (btnUnfeature) btnUnfeature.style.display = 'none';
+      if (btnMove) btnMove.style.display = 'none';
+      if (btnDelete) btnDelete.style.display = 'inline-flex';
+    } else { // subject
+      if (btnActivate) btnActivate.style.display = 'inline-flex';
+      if (btnDeactivate) btnDeactivate.style.display = 'inline-flex';
+      if (btnFeature) btnFeature.style.display = 'inline-flex';
+      if (btnUnfeature) btnUnfeature.style.display = 'inline-flex';
+      if (btnMove) btnMove.style.display = 'none';
+      if (btnDelete) btnDelete.style.display = 'inline-flex';
+    }
   } else {
     bar?.classList.remove('show');
   }
@@ -860,13 +1488,13 @@ function showLoading(show) {
 }
 
 function clearSelection(type) {
-  type = type || (state.view === 'subjects' ? 'subject' : state.view === 'users' ? 'user' : 'media');
-  if (!type || !state.selection[type + 's']) {
+  type = type || (state.currentPage === 'subjects' ? 'subject' : state.currentPage === 'users' ? 'user' : 'media');
+  const selection = getSelection(type);
+  if (selection) {
+    selection.clear();
+  } else {
     Object.keys(state.selection).forEach(k => state.selection[k].clear());
-    return;
   }
-  // Clear selection for the specified type
-  state.selection[type + 's'].clear();
   
   // Re-render the appropriate view
   if (type === 'subject') {
@@ -880,13 +1508,15 @@ function clearSelection(type) {
   }
   
   // Uncheck all checkboxes
-  document.querySelectorAll(`[data-type="${type}"] .data-checkbox, .media-checkbox`).forEach(cb => {
+  document.querySelectorAll(`[data-type="${type}"].data-checkbox, .media-checkbox`).forEach(cb => {
     cb.checked = false;
   });
   
   // Uncheck select-all checkbox
   const selectAll = $(type === 'media' ? '#select-all-media' : '#select-all-' + type + 's');
   if (selectAll) selectAll.checked = false;
+  const selectAllList = $('#select-all-media-list');
+  if (selectAllList) selectAllList.checked = false;
   
   updateBulkActionBar(type);
 }
@@ -918,11 +1548,11 @@ async function executeBulkAction(action) {
         if (!response.ok) throw new Error('Bulk delete failed');
         
         const result = await response.json();
-        showToast('success', `Successfully deleted ${result.deleted || ids.length} media item${ids.length === 1 ? '' : 's'}`);
+        showToast('success', `Successfully deleted ${result.deleted || result.affected || ids.length} media item${ids.length === 1 ? '' : 's'}`);
         
         selection.clear();
         updateBulkActionBar('media');
-        renderMedia();
+        loadMedia();
         loadStats();
       } catch (err) {
         console.error('Bulk delete error:', err);
@@ -1170,6 +1800,8 @@ function initEventListeners() {
   // Checkbox handling for bulk actions
   $('#select-all-subjects')?.addEventListener('change', (e) => handleSelectAll('subject', e.target));
   $('#select-all-users')?.addEventListener('change', (e) => handleSelectAll('user', e.target));
+  $('#select-all-media')?.addEventListener('change', (e) => handleSelectAll('media', e.target));
+  $('#select-all-media-list')?.addEventListener('change', (e) => handleSelectAll('media', e.target));
 
   $('#subjects-list')?.addEventListener('change', (e) => {
     if (e.target.classList.contains('data-checkbox')) {
@@ -1178,6 +1810,18 @@ function initEventListeners() {
   });
   
   $('#users-list')?.addEventListener('change', (e) => {
+    if (e.target.classList.contains('data-checkbox')) {
+      handleCheckboxChange(e.target);
+    }
+  });
+
+  $('#media-grid')?.addEventListener('change', (e) => {
+    if (e.target.classList.contains('data-checkbox')) {
+      handleCheckboxChange(e.target);
+    }
+  });
+
+  $('#media-list')?.addEventListener('change', (e) => {
     if (e.target.classList.contains('data-checkbox')) {
       handleCheckboxChange(e.target);
     }
@@ -1251,6 +1895,14 @@ function initEventListeners() {
     if (e.key === 'Escape') {
       $$('.modal-overlay.active').forEach(m => closeModal(m.id));
     }
+  });
+  
+  let errorSearchTimer;
+  $('#error-search')?.addEventListener('input', () => {
+    clearTimeout(errorSearchTimer);
+    errorSearchTimer = setTimeout(() => {
+      loadErrorLogs(1);
+    }, 300);
   });
   
   // ─── Filter Toolbar Event Listeners ────────────────────
@@ -1700,9 +2352,10 @@ function init() {
   if (state.user?.token) {
     showDashboard();
     updateAlertsBadge();
+    loadStats();
     
     // Check URL hash for initial view
-    const validViews = ['overview', 'subjects', 'users', 'media-library', 'alerts', 'ai-config'];
+    const validViews = ['overview', 'subjects', 'users', 'media-library', 'traffic', 'alerts', 'ai-config', 'ui-settings', 'errors'];
     const hash = window.location.hash.replace('#', '');
     if (hash && validViews.includes(hash)) {
       showView(hash);
@@ -1715,7 +2368,7 @@ function init() {
   
   // Listen for hash changes
   window.addEventListener('hashchange', () => {
-    const validViews = ['overview', 'subjects', 'users', 'media-library', 'alerts', 'ai-config'];
+    const validViews = ['overview', 'subjects', 'users', 'media-library', 'traffic', 'alerts', 'ai-config', 'ui-settings', 'errors'];
     const hash = window.location.hash.replace('#', '');
     if (hash && validViews.includes(hash)) {
       if (state.view !== hash) showView(hash);
@@ -1932,6 +2585,15 @@ function renderMedia() {
   } else {
     renderMediaList();
   }
+
+  // Sync select-all checkboxes with current page selection state
+  const s1 = $('#select-all-media');
+  const s2 = $('#select-all-media-list');
+  const hasMedia = state.media.length > 0;
+  const allSelected = hasMedia && state.media.every(m => state.selection.media.has(String(m.id)) || state.selection.media.has(m.id));
+  if (s1) s1.checked = allSelected;
+  if (s2) s2.checked = allSelected;
+  updateBulkActionBar('media');
 }
 
 function renderMediaGrid() {
@@ -1954,14 +2616,33 @@ function renderMediaGrid() {
   }
 
   grid.innerHTML = state.media.map(media => {
+    const isSelected = state.selection.media.has(String(media.id)) || state.selection.media.has(media.id);
     const thumbnailUrl = media.thumb_url || media.original_url;
     const isImage = media.type === 'image';
     const filename = media.original_url ? media.original_url.split('/').pop() : 'media';
     
+    const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || media.streamtape_url || (media.original_url && media.original_url.includes('streamtape')));
+    const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.backup_url && media.backup_url.includes('catbox')) || (media.original_url && media.original_url.includes('catbox')));
+    const isDualFailed = media.type === 'video' && !isStreamtapeReady && !isCatboxReady;
+    const isPartialFailed = media.type === 'video' && (!isStreamtapeReady || !isCatboxReady) && !isDualFailed;
+
+    let statusPill = '';
+    if (isDualFailed) {
+      statusPill = `<div class="upload-failure-pill" style="position: absolute; top: 8px; left: 44px; z-index: 2; background: rgba(220, 38, 38, 0.92); color: #fff; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.5);">⚠️ Upload Failed</div>`;
+    } else if (isPartialFailed) {
+      statusPill = `<div class="upload-failure-pill" style="position: absolute; top: 8px; left: 44px; z-index: 2; background: rgba(217, 119, 6, 0.92); color: #fff; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.5);">${isCatboxReady ? '⚠️ Retry Streamtape' : '⚠️ Incomplete'}</div>`;
+    }
+
     return `
-      <div class="media-grid-item" data-id="${media.id}" onclick="showMediaDetail(${media.id})">
+      <div class="media-grid-item ${isSelected ? 'selected' : ''}" data-id="${media.id}" onclick="showMediaDetail(${media.id})">
         <div class="media-grid-thumbnail">
+          <div class="media-grid-checkbox-wrapper" onclick="event.stopPropagation()">
+            <label class="data-checkbox-wrapper" title="Select">
+              <input type="checkbox" class="data-checkbox media-checkbox" data-id="${media.id}" data-type="media" ${isSelected ? 'checked' : ''}>
+            </label>
+          </div>
           <img src="${thumbnailUrl}" alt="${filename}" loading="lazy" onerror="this.src='/placeholder.png'">
+          ${statusPill}
           <div class="media-type-icon" title="${isImage ? 'Image' : 'Video'}">
             ${isImage ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21,15 16,10 5,21"/></svg>' : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5,3 19,12 5,21 5,3"/></svg>'}
           </div>
@@ -2004,11 +2685,29 @@ function renderMediaList() {
   }
 
   list.innerHTML = state.media.map(media => {
+    const isSelected = state.selection.media.has(String(media.id)) || state.selection.media.has(media.id);
     const thumbnailUrl = media.thumb_url || media.original_url;
     const filename = media.original_url ? media.original_url.split('/').pop() : 'media';
     
+    const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || media.streamtape_url || (media.original_url && media.original_url.includes('streamtape')));
+    const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.backup_url && media.backup_url.includes('catbox')) || (media.original_url && media.original_url.includes('catbox')));
+    const isDualFailed = media.type === 'video' && !isStreamtapeReady && !isCatboxReady;
+    const isPartialFailed = media.type === 'video' && (!isStreamtapeReady || !isCatboxReady) && !isDualFailed;
+
+    let statusBadge = '';
+    if (isDualFailed) {
+      statusBadge = `<span style="font-size: 10px; padding: 2px 5px; border-radius: 4px; background: rgba(220, 38, 38, 0.2); color: #f87171; border: 1px solid rgba(220, 38, 38, 0.4); margin-left: 4px;">⚠️ Failed</span>`;
+    } else if (isPartialFailed) {
+      statusBadge = `<span style="font-size: 10px; padding: 2px 5px; border-radius: 4px; background: rgba(217, 119, 6, 0.2); color: #fbbf24; border: 1px solid rgba(217, 119, 6, 0.4); margin-left: 4px;">${isCatboxReady ? '⚠️ Retry Streamtape' : '⚠️ Incomplete'}</span>`;
+    }
+
     return `
-      <div class="media-list-item" data-id="${media.id}" onclick="showMediaDetail(${media.id})">
+      <div class="media-list-item ${isSelected ? 'selected' : ''}" data-id="${media.id}" onclick="showMediaDetail(${media.id})">
+        <div class="media-list-cell media-col-checkbox" onclick="event.stopPropagation()">
+          <label class="data-checkbox-wrapper" title="Select">
+            <input type="checkbox" class="data-checkbox media-checkbox" data-id="${media.id}" data-type="media" ${isSelected ? 'checked' : ''}>
+          </label>
+        </div>
         <div class="media-list-cell media-col-filename">
           <div class="media-thumbnail">
             <img src="${thumbnailUrl}" alt="${filename}" loading="lazy" onerror="this.src='/placeholder.png'">
@@ -2022,6 +2721,7 @@ function renderMediaList() {
         </div>
         <div class="media-list-cell media-col-type">
           <span class="media-type-badge ${media.type}">${media.type}</span>
+          ${statusBadge}
           ${media.face_match_percent !== null && media.face_match_percent !== undefined ? `
             <span class="face-consistency-pill ${media.face_match_percent >= 60 ? 'match' : 'mismatch'}" title="Face match: ${media.face_match_percent}%">
               ${media.face_match_percent >= 60 ? '✓' : '⚠️'} ${media.face_match_percent}%
@@ -2189,18 +2889,118 @@ function showMediaDetail(mediaId) {
   const media = state.media.find(m => m.id === mediaId);
   if (!media) return;
 
+  // Clean up any existing media detail modal before creating a new one
+  closeMediaDetailModal();
+
   const modal = document.createElement('div');
   modal.className = 'modal-overlay active media-detail-modal';
   modal.id = 'media-detail-modal';
   
   const isImage = media.type === 'image';
-  const filename = media.original_url.split('/').pop();
+  const filename = media.original_url ? media.original_url.split('/').pop() : `media_${media.id}`;
   
+  const catboxUrl = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
+  const streamtapeUrl = media.streamtape_url || (media.streamtape_id ? `https://streamta.pe/e/${media.streamtape_id}` : (media.original_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(media.original_url) ? media.original_url : ''));
+  const posterUrl = media.thumb_url || '';
+
+  const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || streamtapeUrl);
+  const isCatboxReady = Boolean(media.catbox_status === 'ready' || catboxUrl);
+  const hasLocalBackup = Boolean(media.local_path && media.local_path.trim());
+  const isVideo = media.type === 'video';
+  const isDualFailed = isVideo && !isStreamtapeReady && !isCatboxReady;
+  const isStreamtapeOnlyFailed = isVideo && !isStreamtapeReady && isCatboxReady;
+  const isCatboxOnlyFailed = isVideo && isStreamtapeReady && !isCatboxReady;
+
+  let previewHtml = '';
+  if (isImage) {
+    previewHtml = `<img src="${media.original_url}" alt="${filename}" style="max-width: 100%; max-height: 480px; object-fit: contain; border-radius: 8px;">`;
+  } else if (isDualFailed) {
+    previewHtml = `
+      <div id="admin-player-container-${media.id}" style="width: 100%; background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative;">
+        ${posterUrl 
+          ? `<img src="${posterUrl}" alt="First frame poster" style="width: 100%; max-height: 380px; object-fit: contain; display: block; opacity: 0.9;">`
+          : `<div style="height: 240px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 13px;">No video preview available</div>`
+        }
+        <div style="width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 10px 14px; background: rgba(185, 28, 28, 0.95); color: #fff; font-size: 12px; gap: 8px;">
+          <span style="display: flex; align-items: center; gap: 6px;">
+            <span>⚠️</span>
+            <span><strong>Upload Failed:</strong> Streamtape & Catbox failed after 3 retries.${hasLocalBackup ? '' : ' No local copy saved; please re-upload.'}</span>
+          </span>
+          ${hasLocalBackup ? `
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${media.id}, 'streamtape')" style="background: rgba(255,255,255,0.2); color: #fff; border: 1px solid rgba(255,255,255,0.4); padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px;">
+                ⚡ Retry Streamtape
+              </button>
+              <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${media.id}, 'catbox')" style="background: rgba(255,255,255,0.2); color: #fff; border: 1px solid rgba(255,255,255,0.4); padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px;">
+                📁 Retry Catbox
+              </button>
+              <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${media.id}, 'all')" style="background: #fff; color: #b91c1c; font-weight: 600; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 11px;">
+                ↻ Retry Both
+              </button>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  } else {
+    // Video: At least one provider succeeded
+    if (catboxUrl) {
+      previewHtml = `
+        <div id="admin-player-container-${media.id}" style="width: 100%; background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center;">
+          <video 
+            id="admin-preview-video" 
+            src="${catboxUrl}" 
+            ${posterUrl ? `poster="${posterUrl}"` : ''} 
+            controls 
+            playsinline 
+            style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
+          ></video>
+          <div style="width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px; gap: 8px;">
+            <span style="color: #10b981; font-weight: 500; display: flex; align-items: center; gap: 4px;">
+              <span>✓ Default Player: Catbox.moe (Direct MP4)</span>
+            </span>
+            <div style="display: flex; gap: 6px; align-items: center;">
+              ${streamtapeUrl ? `
+                <button type="button" class="btn btn-sm" onclick="switchAdminMediaPreview(${media.id}, 'streamtape')" style="font-size: 11px; padding: 4px 10px; background: #1e293b; color: #fff; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; cursor: pointer;">
+                  ⚡ Switch to Streamtape Embed
+                </button>
+              ` : `
+                <span style="color: #ef4444; font-size: 11px; margin-right: 4px;">⚠️ Streamtape failed</span>
+                <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${media.id}, 'streamtape')" style="font-size: 11px; padding: 4px 8px; background: #7f1d1d; color: #fff; border: 1px solid #ef4444; border-radius: 4px; cursor: pointer;">
+                  ↻ Replicate to Streamtape
+                </button>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (streamtapeUrl) {
+      previewHtml = `
+        <div id="admin-player-container-${media.id}" style="width: 100%; background: #000; border-radius: 8px; overflow: hidden;">
+          <iframe src="${streamtapeUrl}" width="100%" height="400" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; display: block; width: 100%; border: none;"></iframe>
+          <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px;">
+            <span style="color: #94a3b8;">⚡ Player: Streamtape</span>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span style="color: #ef4444; font-size: 11px;">⚠️ Catbox.moe unavailable</span>
+              ${hasLocalBackup ? `
+                <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${media.id}, 'catbox')" style="font-size: 11px; padding: 4px 8px; background: #7f1d1d; color: #fff; border: 1px solid #ef4444; border-radius: 4px; cursor: pointer;">
+                  ↻ Retry Catbox
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      previewHtml = `<video src="${media.original_url}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 400px; object-fit: contain;"></video>`;
+    }
+  }
+
   modal.innerHTML = `
     <div class="modal-content">
       <div class="modal-header">
         <h2>Media Detail</h2>
-        <button class="btn btn-ghost btn-icon modal-close" data-close="media-detail-modal">
+        <button type="button" class="btn btn-ghost btn-icon modal-close" data-close="media-detail-modal" onclick="closeMediaDetailModal()" aria-label="Close modal">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="18" y1="6" x2="6" y2="18"/>
             <line x1="6" y1="6" x2="18" y2="18"/>
@@ -2209,10 +3009,7 @@ function showMediaDetail(mediaId) {
       </div>
       <div class="modal-body">
         <div class="media-detail-preview">
-          ${isImage 
-            ? `<img src="${media.original_url}" alt="${filename}">`
-            : `<video src="${media.original_url}" controls></video>`
-          }
+          ${previewHtml}
         </div>
         <div class="media-detail-info">
           <h3>${filename}</h3>
@@ -2237,16 +3034,85 @@ function showMediaDetail(mediaId) {
               <span class="media-detail-meta-label">Created</span>
               <span class="media-detail-meta-value">${formatDate(media.created_at)}</span>
             </div>
-            <div class="media-detail-meta-item">
-              <span class="media-detail-meta-label">URL</span>
-              <span class="media-detail-meta-value" style="word-break: break-all; font-size: 11px;">${media.original_url}</span>
-            </div>
+            
+            ${isVideo ? `
+              <!-- Streamtape Provider Status & URL / Retry Row -->
+              <div class="media-detail-meta-item" style="grid-column: span 2; padding: 10px 12px; border-radius: 6px; background: ${isStreamtapeReady ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)'}; border: 1px solid ${isStreamtapeReady ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.35)'};">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span class="media-detail-meta-label" style="font-weight: 600; color: ${isStreamtapeReady ? '#10b981' : '#ef4444'}; display: flex; align-items: center; gap: 4px;">
+                    ⚡ Streamtape (Primary Embed)
+                  </span>
+                  ${isStreamtapeReady ? `
+                    <span style="font-size: 11px; color: #10b981; font-weight: 600;">✓ Ready</span>
+                  ` : (isCatboxReady || hasLocalBackup) ? `
+                    <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${media.id}, 'streamtape')" style="font-size: 11px; padding: 3px 8px; background: #ef4444; color: #fff; border: none; border-radius: 4px; cursor: pointer;">
+                      ↻ Replicate from Catbox
+                    </button>
+                  ` : `
+                    <span style="font-size: 11px; color: #ef4444; font-weight: 600;">✗ Failed</span>
+                  `}
+                </div>
+                ${streamtapeUrl ? `
+                  <span class="media-detail-meta-value" style="word-break: break-all; font-size: 11px; margin-top: 5px; display: block;">
+                    <a href="${streamtapeUrl}" target="_blank" rel="noopener noreferrer" style="color: #60a5fa; text-decoration: underline;">${streamtapeUrl}</a>
+                  </span>
+                ` : `
+                  <span style="font-size: 11px; color: #f87171; display: block; margin-top: 5px;">${isCatboxReady ? 'Failed after 3 retries. Click above to replicate directly from Catbox.moe.' : 'Failed after 3 retries with no cloud source available.'}</span>
+                `}
+              </div>
+
+              <!-- Catbox Provider Status & URL / Retry Row -->
+              <div class="media-detail-meta-item" style="grid-column: span 2; padding: 10px 12px; border-radius: 6px; background: ${isCatboxReady ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)'}; border: 1px solid ${isCatboxReady ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.35)'};">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span class="media-detail-meta-label" style="font-weight: 600; color: ${isCatboxReady ? '#10b981' : '#ef4444'}; display: flex; align-items: center; gap: 4px;">
+                    📁 Catbox.moe (Direct MP4 / Backup)
+                  </span>
+                  ${isCatboxReady ? `
+                    <span style="font-size: 11px; color: #10b981; font-weight: 600;">✓ Ready</span>
+                  ` : hasLocalBackup ? `
+                    <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${media.id}, 'catbox')" style="font-size: 11px; padding: 3px 8px; background: #ef4444; color: #fff; border: none; border-radius: 4px; cursor: pointer;">
+                      ↻ Retry Catbox
+                    </button>
+                  ` : `
+                    <span style="font-size: 11px; color: #ef4444; font-weight: 600;">✗ Failed</span>
+                  `}
+                </div>
+                ${catboxUrl ? `
+                  <span class="media-detail-meta-value" style="word-break: break-all; font-size: 11px; margin-top: 5px; display: block;">
+                    <a href="${catboxUrl}" target="_blank" rel="noopener noreferrer" style="color: #60a5fa; text-decoration: underline;">${catboxUrl}</a>
+                  </span>
+                ` : `
+                  <span style="font-size: 11px; color: #f87171; display: block; margin-top: 5px;">${hasLocalBackup ? 'Failed after 3 retries during upload. Click the retry button to re-attempt upload.' : 'Failed after 3 retries (cannot replicate from Streamtape without local storage).'}</span>
+                `}
+              </div>
+            ` : `
+              <div class="media-detail-meta-item" style="grid-column: span 2;">
+                <span class="media-detail-meta-label">Image URL</span>
+                <span class="media-detail-meta-value" style="word-break: break-all; font-size: 11px;">
+                  <a href="${media.original_url}" target="_blank" rel="noopener noreferrer" style="color: #60a5fa; text-decoration: underline;">${media.original_url}</a>
+                </span>
+              </div>
+            `}
+
+            ${posterUrl ? `
+              <div class="media-detail-meta-item" style="grid-column: span 2;">
+                <span class="media-detail-meta-label">Poster / First Frame Thumbnail URL (ImgLink)</span>
+                <span class="media-detail-meta-value" style="word-break: break-all; font-size: 11px;">
+                  <a href="${posterUrl}" target="_blank" rel="noopener noreferrer" style="color: #60a5fa; text-decoration: underline;">${posterUrl}</a>
+                </span>
+              </div>
+            ` : ''}
           </div>
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-ghost" onclick="closeModal('media-detail-modal')">Close</button>
-        <button class="btn btn-danger" onclick="deleteMedia(${media.id}); closeModal('media-detail-modal')">Delete</button>
+        ${isDualFailed && hasLocalBackup ? `
+          <button class="btn btn-primary btn-sm" onclick="retryMediaUpload(${media.id}, 'all')" style="margin-right: auto;">
+            ↻ Retry Both Providers
+          </button>
+        ` : ''}
+        <button type="button" class="btn btn-ghost" onclick="closeMediaDetailModal()">Close</button>
+        <button type="button" class="btn btn-danger" onclick="deleteMedia(${media.id}); closeMediaDetailModal()">Delete</button>
       </div>
     </div>
   `;
@@ -2254,14 +3120,108 @@ function showMediaDetail(mediaId) {
   document.body.appendChild(modal);
   
   modal.addEventListener('click', (e) => {
-    if (e.target === modal) closeModal('media-detail-modal');
+    if (e.target === modal) closeMediaDetailModal();
   });
   
-  modal.querySelector('.modal-close').addEventListener('click', () => {
-    closeModal('media-detail-modal');
+  modal.querySelector('.modal-close')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    closeMediaDetailModal();
   });
 }
 window.showMediaDetail = showMediaDetail;
+
+async function retryMediaUpload(mediaId, provider = 'all') {
+  const btn = event?.currentTarget;
+  let originalBtnHtml = '';
+  if (btn) {
+    originalBtnHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span style="display:inline-block; width:10px; height:10px; border:2px solid currentColor; border-top-color:transparent; border-radius:50%; animation:spin 0.6s linear infinite; margin-right:4px;"></span> Retrying...`;
+  }
+
+  showToast(`Retrying ${provider === 'all' ? 'both providers' : provider} upload (up to 3 attempts)...`, 'info');
+
+  try {
+    const res = await api(`/api/admin/media/${mediaId}/retry-upload`, {
+      method: 'POST',
+      body: JSON.stringify({ provider })
+    });
+
+    if (res && res.success) {
+      showToast(res.message || 'Upload retry succeeded!', 'success');
+      if (res.media) {
+        const idx = state.media.findIndex(m => m.id === mediaId);
+        if (idx !== -1) {
+          state.media[idx] = res.media;
+        }
+      }
+      closeModal('media-detail-modal');
+      showMediaDetail(mediaId);
+      renderMedia();
+    } else {
+      showToast(res?.error || 'Retry upload failed after 3 attempts', 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = originalBtnHtml;
+      }
+    }
+  } catch (err) {
+    showToast('Retry error: ' + err.message, 'error');
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = originalBtnHtml;
+    }
+  }
+}
+window.retryMediaUpload = retryMediaUpload;
+
+function switchAdminMediaPreview(mediaId, target) {
+  const media = state.media.find(m => m.id === mediaId);
+  if (!media) return;
+  const container = document.getElementById(`admin-player-container-${mediaId}`);
+  if (!container) return;
+
+  const catboxUrl = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
+  const streamtapeUrl = media.streamtape_url || (media.streamtape_id ? `https://streamta.pe/e/${media.streamtape_id}` : (media.original_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(media.original_url) ? media.original_url : ''));
+  const posterUrl = media.thumb_url || '';
+
+  if (target === 'streamtape') {
+    container.innerHTML = `
+      <iframe src="${streamtapeUrl}" width="100%" height="400" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; display: block; width: 100%; border: none;"></iframe>
+      <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px;">
+        <span style="color: #94a3b8;">⚡ Player: Streamtape</span>
+        ${catboxUrl ? `
+          <button type="button" class="btn btn-sm" onclick="switchAdminMediaPreview(${mediaId}, 'catbox')" style="font-size: 11px; padding: 4px 10px; background: #1e293b; color: #fff; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; cursor: pointer;">
+            📁 Switch to Catbox.moe
+          </button>
+        ` : ''}
+      </div>
+    `;
+  } else {
+    container.innerHTML = `
+      <video 
+        id="admin-preview-video" 
+        src="${catboxUrl}" 
+        ${posterUrl ? `poster="${posterUrl}"` : ''} 
+        controls 
+        autoplay 
+        playsinline 
+        style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
+      ></video>
+      <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px;">
+        <span style="color: #10b981; font-weight: 500; display: flex; align-items: center; gap: 4px;">
+          <span>✓ Default Player: Catbox.moe (Direct MP4)</span>
+        </span>
+        ${streamtapeUrl ? `
+          <button type="button" class="btn btn-sm" onclick="switchAdminMediaPreview(${mediaId}, 'streamtape')" style="font-size: 11px; padding: 4px 10px; background: #1e293b; color: #fff; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; cursor: pointer;">
+            ⚡ Switch to Streamtape Embed
+          </button>
+        ` : ''}
+      </div>
+    `;
+  }
+}
+window.switchAdminMediaPreview = switchAdminMediaPreview;
 
 async function deleteMedia(mediaId) {
   if (!confirm('Are you sure you want to delete this media? This action cannot be undone.')) return;
@@ -2291,7 +3251,7 @@ async function bulkDeleteMedia() {
     });
     showToast(`${ids.length} media item(s) deleted successfully`, 'success');
     state.selection.media.clear();
-    updateBulkActionBar();
+    updateBulkActionBar('media');
     loadMedia();
     loadStats();
   } catch (err) {
@@ -2300,10 +3260,22 @@ async function bulkDeleteMedia() {
 }
 
 // Subject Selector Modal for Bulk Move
+function closeSubjectSelectorModal() {
+  const modal = document.getElementById('subject-selector-modal');
+  if (modal) {
+    modal.classList.remove('active');
+    setTimeout(() => modal.remove(), 200);
+  }
+}
+window.closeSubjectSelectorModal = closeSubjectSelectorModal;
+
 async function showSubjectSelector(mediaIds) {
+  // Remove existing modal if any
+  closeSubjectSelectorModal();
+
   // Create modal
   const modal = document.createElement('div');
-  modal.className = 'modal-overlay';
+  modal.className = 'modal-overlay active';
   modal.id = 'subject-selector-modal';
   
   // Load subjects for dropdown
@@ -2321,22 +3293,22 @@ async function showSubjectSelector(mediaIds) {
   }
   
   modal.innerHTML = `
-    <div class="modal">
+    <div class="modal-content" style="max-width: 440px;">
       <div class="modal-header">
-        <h3 class="modal-title">Move ${mediaIds.length} Media Item${mediaIds.length === 1 ? '' : 's'} to Subject</h3>
-        <button class="modal-close" onclick="closeModal('subject-selector-modal')">&times;</button>
+        <h3 class="modal-title" style="margin: 0; font-size: 1.1rem;">Move ${mediaIds.length} Media Item${mediaIds.length === 1 ? '' : 's'} to Subject</h3>
+        <button class="btn btn-ghost btn-sm btn-icon" onclick="closeSubjectSelectorModal()">&times;</button>
       </div>
-      <div class="modal-body">
-        <div class="form-group">
-          <label class="form-label">Select Subject</label>
-          <select id="bulk-move-subject-select" class="form-select">
+      <div class="modal-body" style="padding: var(--space-5) var(--space-6);">
+        <div class="form-group" style="display: flex; flex-direction: column; gap: var(--space-2);">
+          <label class="form-label" style="font-weight: 500; font-size: var(--text-sm);">Select Subject</label>
+          <select id="bulk-move-subject-select" class="form-select" style="width: 100%; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--surface-1); color: var(--text);">
             <option value="">Choose a subject...</option>
             ${subjectsHtml}
           </select>
         </div>
       </div>
-      <div class="modal-footer">
-        <button class="btn btn-ghost" onclick="closeModal('subject-selector-modal')">Cancel</button>
+      <div class="modal-actions" style="display: flex; justify-content: flex-end; gap: var(--space-3); padding: var(--space-4) var(--space-6); border-top: 1px solid var(--border);">
+        <button class="btn btn-ghost" onclick="closeSubjectSelectorModal()">Cancel</button>
         <button class="btn btn-primary" onclick="executeBulkMove([${mediaIds.join(',')}])">Move</button>
       </div>
     </div>
@@ -2345,9 +3317,10 @@ async function showSubjectSelector(mediaIds) {
   document.body.appendChild(modal);
   
   modal.addEventListener('click', (e) => {
-    if (e.target === modal) closeModal('subject-selector-modal');
+    if (e.target === modal) closeSubjectSelectorModal();
   });
 }
+window.showSubjectSelector = showSubjectSelector;
 
 async function executeBulkMove(mediaIds) {
   const subjectId = document.getElementById('bulk-move-subject-select')?.value;
@@ -2372,19 +3345,20 @@ async function executeBulkMove(mediaIds) {
     if (!response.ok) throw new Error('Bulk move failed');
     
     const result = await response.json();
-    showToast('success', `Successfully moved ${result.moved || mediaIds.length} media item${mediaIds.length === 1 ? '' : 's'}`);
+    showToast(`Successfully moved ${result.affected || result.moved || mediaIds.length} media item${mediaIds.length === 1 ? '' : 's'}`, 'success');
     
-    closeModal('subject-selector-modal');
+    closeSubjectSelectorModal();
     state.selection.media.clear();
-    updateBulkActionBar();
+    updateBulkActionBar('media');
     loadMedia();
   } catch (err) {
     console.error('Bulk move error:', err);
-    showToast('error', err.message || 'Failed to move media');
+    showToast(err.message || 'Failed to move media', 'error');
   } finally {
     showLoading(false);
   }
 }
+window.executeBulkMove = executeBulkMove;
 
 // Escape HTML to prevent XSS
 function escapeHtml(text) {
@@ -2713,6 +3687,7 @@ showView = function(viewName) {
   } else if (viewName === 'ai-config') {
     loadAISettings();
     loadAIAlerts();
+    loadSchedulerPairSettings();
   }
 };
 
@@ -2727,6 +3702,30 @@ async function loadAISettings() {
     if ($('#llm-api-key')) $('#llm-api-key').value = s.llm_api_key || '';
     if ($('#llm-model')) $('#llm-model').value = s.llm_model || 'llama3.2-vision';
     if ($('#llm-prompt')) $('#llm-prompt').value = s.llm_prompt || '';
+
+    // Auto-detect preset dropdown selection from endpoint & model
+    if ($('#llm-preset')) {
+      const ep = (s.llm_endpoint || '').toLowerCase();
+      const m = (s.llm_model || '').toLowerCase();
+      let matchedPreset = 'custom';
+      if (ep.includes('nvidia.com')) {
+        if (m.includes('step-5')) matchedPreset = 'nvidia-stepfun';
+        else if (m.includes('llama')) matchedPreset = 'nvidia-llama';
+        else matchedPreset = 'nvidia-nemotron';
+      } else if (ep.includes('openrouter.ai')) {
+        matchedPreset = 'openrouter';
+      } else if (ep.includes('groq.com')) {
+        matchedPreset = 'groq';
+      } else if (ep.includes('openai.com')) {
+        matchedPreset = 'openai';
+      } else if (ep.includes('11434')) {
+        matchedPreset = 'ollama';
+      } else if (ep.includes('1234')) {
+        matchedPreset = 'lmstudio';
+      }
+      $('#llm-preset').value = matchedPreset;
+      if (typeof updateModelChips === 'function') updateModelChips(matchedPreset);
+    }
 
     if ($('#face-endpoint')) $('#face-endpoint').value = s.face_api_endpoint || 'oxrynajtae/FaceComparision';
     if ($('#face-api-key')) $('#face-api-key').value = s.face_api_key || '';
@@ -2749,6 +3748,8 @@ async function loadAISettings() {
 
     // Cloud storage & Supabase settings
     if ($('#storage-provider')) $('#storage-provider').value = s.storage_provider || 'cloud';
+    if ($('#streamtape-login')) $('#streamtape-login').value = s.streamtape_login || '';
+    if ($('#streamtape-key')) $('#streamtape-key').value = s.streamtape_key || '';
     if ($('#imglink-api-key')) $('#imglink-api-key').value = s.imglink_api_key || '';
     if ($('#catbox-userhash')) $('#catbox-userhash').value = s.catbox_userhash || '';
 
@@ -2778,6 +3779,8 @@ async function saveAISettings() {
     face_consistency_threshold: parseFloat($('#face-consistency-threshold')?.value || 60),
     auto_check_enabled: $('#ai-auto-check')?.checked ? 1 : 0,
     storage_provider: $('#storage-provider')?.value || 'cloud',
+    streamtape_login: $('#streamtape-login')?.value?.trim() || '',
+    streamtape_key: $('#streamtape-key')?.value?.trim() || '',
     imglink_api_key: $('#imglink-api-key')?.value?.trim() || '',
     catbox_userhash: $('#catbox-userhash')?.value?.trim() || '',
     database_provider: $('#database-provider')?.value || 'sqlite',
@@ -2802,28 +3805,239 @@ async function saveAISettings() {
   }
 }
 
+const LLM_PRESETS = {
+  'nvidia-nemotron': {
+    endpoint: 'https://integrate.api.nvidia.com/v1',
+    model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+    placeholder: 'nvapi-...',
+    models: [
+      { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', label: 'Nemotron Omni (Reasoning)' },
+      { id: 'meta/llama-3.2-11b-vision-instruct', label: 'Llama 3.2 11B Vision' },
+      { id: 'stepfun-ai/step-5-preview', label: 'StepFun Step-5' },
+      { id: 'microsoft/phi-3.5-vision-instruct', label: 'Phi-3.5 Vision' }
+    ]
+  },
+  'nvidia-llama': {
+    endpoint: 'https://integrate.api.nvidia.com/v1',
+    model: 'meta/llama-3.2-11b-vision-instruct',
+    placeholder: 'nvapi-...',
+    models: [
+      { id: 'meta/llama-3.2-11b-vision-instruct', label: 'Llama 3.2 11B Vision' },
+      { id: 'meta/llama-3.2-90b-vision-instruct', label: 'Llama 3.2 90B Vision' },
+      { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', label: 'Nemotron Omni' }
+    ]
+  },
+  'nvidia-stepfun': {
+    endpoint: 'https://integrate.api.nvidia.com/v1',
+    model: 'stepfun-ai/step-5-preview',
+    placeholder: 'nvapi-...',
+    models: [
+      { id: 'stepfun-ai/step-5-preview', label: 'StepFun Step-5' },
+      { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', label: 'Nemotron Omni' },
+      { id: 'meta/llama-3.2-11b-vision-instruct', label: 'Llama 3.2 11B Vision' }
+    ]
+  },
+  'openrouter': {
+    endpoint: 'https://openrouter.ai/api/v1',
+    model: 'meta-llama/llama-3.2-11b-vision-instruct',
+    placeholder: 'sk-or-v1-...',
+    models: [
+      { id: 'meta-llama/llama-3.2-11b-vision-instruct', label: 'Llama 3.2 11B Vision' },
+      { id: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash (Free)' },
+      { id: 'qwen/qwen-2.5-vl-72b-instruct', label: 'Qwen 2.5 VL 72B' }
+    ]
+  },
+  'groq': {
+    endpoint: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.2-11b-vision-preview',
+    placeholder: 'gsk_...',
+    models: [
+      { id: 'llama-3.2-11b-vision-preview', label: 'Llama 3.2 11B Vision' },
+      { id: 'llama-3.2-90b-vision-preview', label: 'Llama 3.2 90B Vision' }
+    ]
+  },
+  'openai': {
+    endpoint: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    placeholder: 'sk-proj-...',
+    models: [
+      { id: 'gpt-4o-mini', label: 'GPT-4o mini' },
+      { id: 'gpt-4o', label: 'GPT-4o' }
+    ]
+  },
+  'ollama': {
+    endpoint: 'http://localhost:11434/v1',
+    model: 'llama3.2-vision',
+    placeholder: 'Leave empty for local Ollama',
+    models: [
+      { id: 'llama3.2-vision', label: 'Llama 3.2 Vision' },
+      { id: 'llava', label: 'LLaVA' },
+      { id: 'minicpm-v', label: 'MiniCPM-V' }
+    ]
+  },
+  'lmstudio': {
+    endpoint: 'http://localhost:1234/v1',
+    model: 'qwen2.5-vl-7b-instruct',
+    placeholder: 'Leave empty for local LM Studio',
+    models: [
+      { id: 'qwen2.5-vl-7b-instruct', label: 'Qwen 2.5 VL 7B' },
+      { id: 'llama-3.2-11b-vision-instruct', label: 'Llama 3.2 11B Vision' }
+    ]
+  }
+};
+
 function applyLLMPreset(preset) {
   const ep = $('#llm-endpoint');
   const model = $('#llm-model');
+  const keyInput = $('#llm-api-key');
   if (!ep || !model) return;
 
-  if (preset === 'ollama') {
-    ep.value = 'http://localhost:11434/v1';
-    model.value = 'llama3.2-vision';
-  } else if (preset === 'lmstudio') {
-    ep.value = 'http://localhost:1234/v1';
-    model.value = 'llava';
-  } else if (preset === 'openai') {
-    ep.value = 'https://api.openai.com/v1';
-    model.value = 'gpt-4o';
+  const p = LLM_PRESETS[preset];
+  if (p) {
+    ep.value = p.endpoint;
+    model.value = p.model;
+    if (keyInput && p.placeholder) keyInput.placeholder = p.placeholder;
+    updateModelChips(preset);
+  } else if (preset === 'custom') {
+    updateModelChips('custom');
   }
 }
+
+function updateModelChips(presetKey) {
+  const container = document.getElementById('llm-model-chips');
+  if (!container) return;
+  const p = LLM_PRESETS[presetKey];
+  if (!p || !p.models || p.models.length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+  container.innerHTML = p.models.map(m => `
+    <button type="button" class="btn btn-ghost btn-sm" onclick="selectModelChip('${m.id}')" style="font-size: 11px; padding: 2px 8px; border-radius: 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18); cursor: pointer;" title="Use ${m.id}">
+      + ${m.label}
+    </button>
+  `).join('');
+}
+window.updateModelChips = updateModelChips;
+
+function selectModelChip(modelId) {
+  const modelInput = document.getElementById('llm-model');
+  if (modelInput) {
+    modelInput.value = modelId;
+    if (typeof showToast === 'function') showToast(`Model set to: ${modelId}`, 'info');
+  }
+}
+window.selectModelChip = selectModelChip;
 
 function togglePasswordVisibility(id) {
   const input = document.getElementById(id);
   if (!input) return;
   input.type = input.type === 'password' ? 'text' : 'password';
 }
+
+async function loadSchedulerPairSettings() {
+  try {
+    const res = await api('/api/admin/scheduler-pair/settings');
+    if (!res || !res.settings) return;
+    const s = res.settings;
+    const rules = res.rules || {};
+
+    if ($('#scheduler-server-url')) {
+      $('#scheduler-server-url').value = s.server_url || window.location.origin;
+    }
+    if ($('#scheduler-pair-enabled')) {
+      $('#scheduler-pair-enabled').checked = Boolean(s.enabled);
+    }
+    if ($('#scheduler-pair-password')) {
+      $('#scheduler-pair-password').value = '';
+      $('#scheduler-pair-password').placeholder = s.has_password
+        ? 'Password configured (enter new password to rotate)'
+        : 'Set connection password (min 6 chars)';
+    }
+    if ($('#scheduler-pair-status-hint')) {
+      const lastConn = s.last_connected_at ? new Date(s.last_connected_at).toLocaleString() : 'Never';
+      const dotColor = s.enabled ? '#10b981' : '#ef4444';
+      const stateLabel = s.enabled ? 'Sharing Enabled' : 'Sharing Disabled';
+      $('#scheduler-pair-status-hint').innerHTML =
+        `<span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:${dotColor};">` +
+        `<span style="width:8px;height:8px;border-radius:50%;background:${dotColor};display:inline-block;"></span>` +
+        `${stateLabel}</span> • Password: ${s.has_password ? 'Configured' : 'Not set'} • Last connected: ${lastConn}`;
+    }
+
+    const box = $('#scheduler-cloud-readiness-box');
+    if (box) {
+      if (rules.storage_provider !== 'cloud') {
+        box.innerHTML = `<strong style="color: #38bdf8;">Local Storage Mode:</strong> Cloud rate limits inactive; scheduler uploads directly to local server disk.`;
+      } else if (rules.authenticated_ready) {
+        box.innerHTML = `<strong style="color: #10b981;">✓ Authenticated Cloud Ready:</strong> ImgLink, Streamtape &amp; Catbox keys configured (anonymous uploads disabled; 100/hr ImgLink limit).`;
+      } else {
+        const missing = (rules.missing_credentials || []).join(', ');
+        box.innerHTML = `<strong style="color: #ef4444;">⚠ Missing Authenticated Cloud Keys:</strong> ${missing}. Anonymous uploads are disabled, so the scheduler will hold until these keys are saved.`;
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to load scheduler pairing settings:', err);
+  }
+}
+
+async function saveSchedulerPairSettings() {
+  const btn = $('#btn-save-scheduler-pair');
+  const indicator = $('#scheduler-pair-result');
+  const enabled = Boolean($('#scheduler-pair-enabled')?.checked);
+  const password = $('#scheduler-pair-password')?.value?.trim() || '';
+
+  if (btn) btn.disabled = true;
+  if (indicator) {
+    indicator.className = 'test-result-indicator';
+    indicator.style.display = 'inline-block';
+    indicator.textContent = 'Saving...';
+  }
+
+  try {
+    const token = state.user?.token || localStorage.getItem('admin_token');
+    const resp = await fetch('/api/admin/scheduler-pair/settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token && { Authorization: `Bearer ${token}` })
+      },
+      body: JSON.stringify({ enabled, password })
+    });
+    const res = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(res.error || res.message || `HTTP ${resp.status}`);
+    }
+
+    if (indicator) {
+      indicator.className = 'test-result-indicator success';
+      indicator.textContent = '✓ Saved';
+    }
+    showToast(res.message || 'Scheduler pairing settings saved', 'success');
+    await loadSchedulerPairSettings();
+  } catch (err) {
+    if (indicator) {
+      indicator.className = 'test-result-indicator error';
+      indicator.textContent = '✗ ' + err.message;
+    }
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function copySchedulerServerUrl() {
+  const input = $('#scheduler-server-url');
+  if (!input || !input.value) return;
+  navigator.clipboard?.writeText(input.value).then(() => {
+    showToast('Content Share URL copied to clipboard!', 'success');
+  }).catch(() => {
+    input.select();
+    document.execCommand('copy');
+    showToast('Content Share URL copied!', 'success');
+  });
+}
+window.loadSchedulerPairSettings = loadSchedulerPairSettings;
+window.saveSchedulerPairSettings = saveSchedulerPairSettings;
+window.copySchedulerServerUrl = copySchedulerServerUrl;
 
 async function testLLMConnection() {
   const btn = $('#btn-test-llm');
@@ -2968,6 +4182,46 @@ async function testCatboxConnection() {
       if (res.success) {
         indicator.className = 'test-result-indicator success';
         indicator.textContent = '✓ ' + (res.message || 'Connected to Catbox!');
+        showToast(res.message, 'success');
+      } else {
+        indicator.className = 'test-result-indicator error';
+        indicator.textContent = '✗ ' + (res.error || 'Connection failed');
+        showToast(res.error, 'error');
+      }
+    }
+  } catch (err) {
+    if (indicator) {
+      indicator.className = 'test-result-indicator error';
+      indicator.textContent = '✗ ' + err.message;
+      showToast(err.message, 'error');
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function testStreamtapeConnection() {
+  const btn = $('#btn-test-streamtape');
+  const indicator = $('#test-storage-result');
+  const login = $('#streamtape-login')?.value?.trim();
+  const key = $('#streamtape-key')?.value?.trim();
+
+  if (btn) btn.disabled = true;
+  if (indicator) {
+    indicator.className = 'test-result-indicator';
+    indicator.style.display = 'inline-block';
+    indicator.textContent = 'Testing Streamtape...';
+  }
+
+  try {
+    const res = await api('/api/admin/ai/test-streamtape', {
+      method: 'POST',
+      body: JSON.stringify({ login, key })
+    });
+    if (indicator) {
+      if (res.success) {
+        indicator.className = 'test-result-indicator success';
+        indicator.textContent = '✓ ' + (res.message || 'Connected to Streamtape!');
         showToast(res.message, 'success');
       } else {
         indicator.className = 'test-result-indicator error';
@@ -3428,6 +4682,27 @@ async function deleteUserMessage(userId, messageId) {
 // UI SETTINGS LOGIC
 // ============================================
 
+let uiRedirectLinks = [];
+
+const REDIRECT_ICON_PRESETS = [
+  { icon: 'fas fa-globe', title: 'Website / Globe' },
+  { icon: 'fas fa-external-link-alt', title: 'External Link' },
+  { icon: 'fas fa-fire', title: 'Trending / Fire' },
+  { icon: 'fas fa-star', title: 'Star / Featured' },
+  { icon: 'fas fa-film', title: 'Videos / Film' },
+  { icon: 'fas fa-video', title: 'Video Camera' },
+  { icon: 'fas fa-camera', title: 'Photography' },
+  { icon: 'fas fa-images', title: 'Gallery' },
+  { icon: 'fas fa-heart', title: 'Favorites' },
+  { icon: 'fas fa-gem', title: 'Premium / VIP' },
+  { icon: 'fas fa-bolt', title: 'Flash / Fast' },
+  { icon: 'fas fa-compass', title: 'Discover' },
+  { icon: 'fas fa-rocket', title: 'Launch' },
+  { icon: 'fas fa-shopping-bag', title: 'Store / Shop' },
+  { icon: 'fas fa-music', title: 'Audio / Music' },
+  { icon: 'fas fa-gamepad', title: 'Games' }
+];
+
 async function loadUISettings() {
   try {
     const res = await api('/api/admin/ui-settings');
@@ -3472,6 +4747,18 @@ async function loadUISettings() {
 
     const showTrendingInput = $('#ui-setting-show-trending');
     if (showTrendingInput) showTrendingInput.checked = s.show_trending_banner !== 0;
+
+    // Redirect Links
+    uiRedirectLinks = Array.isArray(s.redirect_links)
+      ? s.redirect_links.map(item => ({
+          label: item.label || 'Sister Site',
+          url: item.url || '',
+          icon: item.icon || 'fas fa-external-link-alt',
+          icon_url: item.icon_url || '',
+          new_tab: item.new_tab !== false
+        }))
+      : [];
+    renderRedirectLinksEditor();
 
     // Highlight Preset Button
     highlightPresetButton(s.grid_layout || '4x5');
@@ -3529,6 +4816,199 @@ function updateLiveBrandingPreview() {
 
   const iconUrl = $('#ui-setting-icon-url')?.value.trim();
   renderAppIconPreview(iconUrl);
+  renderNavbarSimRedirects();
+}
+
+function renderNavbarSimRedirects() {
+  const simRedirects = $('#simRedirectButtons');
+  if (!simRedirects) return;
+
+  const valid = uiRedirectLinks.filter(item => item && item.url && item.url.trim());
+  simRedirects.innerHTML = valid.map(item => {
+    const label = escapeHtml(item.label || 'Link');
+    if (item.icon_url && item.icon_url.trim()) {
+      return `<span class="sim-redirect-btn" title="${label}"><img src="${escapeHtml(item.icon_url)}" alt="${label}"></span>`;
+    }
+    const iconCls = escapeHtml(item.icon || 'fas fa-external-link-alt');
+    return `<span class="sim-redirect-btn" title="${label}"><i class="${iconCls}"></i></span>`;
+  }).join('');
+}
+
+function renderRedirectLinksEditor() {
+  const listEl = $('#ui-redirect-links-list');
+  if (!listEl) return;
+
+  if (!uiRedirectLinks || uiRedirectLinks.length === 0) {
+    listEl.innerHTML = `
+      <div class="redirect-links-empty">
+        <i class="fas fa-link"></i>
+        <p style="margin:0; font-weight:600; color:#334155;">No sister website buttons configured yet</p>
+        <p style="margin:0; font-size:0.82rem;">Click <strong>Add Redirect Button</strong> above to add icon shortcuts before the Home button.</p>
+      </div>
+    `;
+    renderNavbarSimRedirects();
+    return;
+  }
+
+  listEl.innerHTML = uiRedirectLinks.map((item, idx) => {
+    const iconPreviewHtml = (item.icon_url && item.icon_url.trim())
+      ? `<img src="${escapeHtml(item.icon_url)}" alt="${escapeHtml(item.label || 'Icon')}">`
+      : `<i class="${escapeHtml(item.icon || 'fas fa-globe')}"></i>`;
+
+    const presetsHtml = REDIRECT_ICON_PRESETS.map(p => {
+      const isActive = !item.icon_url && (item.icon || 'fas fa-external-link-alt') === p.icon;
+      return `
+        <button type="button" class="redirect-preset-btn ${isActive ? 'active' : ''}" title="${escapeHtml(p.title)}" onclick="selectRedirectPresetIcon(${idx}, '${p.icon}')">
+          <i class="${p.icon}"></i>
+        </button>
+      `;
+    }).join('');
+
+    return `
+      <div class="redirect-link-row" data-index="${idx}">
+        <div class="redirect-icon-preview-col">
+          <div class="redirect-icon-preview-box" title="Navbar button preview">
+            ${iconPreviewHtml}
+          </div>
+          <label class="btn btn-secondary btn-sm" style="cursor:pointer; font-size:0.72rem; padding:4px 8px;" title="Upload custom PNG/SVG/JPG icon">
+            <i class="fas fa-upload"></i> Icon
+            <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none;" onchange="handleRedirectIconUpload(${idx}, event)">
+          </label>
+          ${item.icon_url ? `<button type="button" class="btn btn-ghost btn-sm" style="font-size:0.7rem; padding:2px 6px;" onclick="clearRedirectCustomIcon(${idx})">Use Vector</button>` : ''}
+        </div>
+
+        <div class="redirect-row-fields">
+          <div class="redirect-row-top-grid">
+            <div>
+              <label class="form-label" style="font-size:0.76rem; margin-bottom:4px;">Button Tooltip / Name</label>
+              <input type="text" class="form-input" placeholder="e.g. Sister Site" value="${escapeHtml(item.label || '')}" oninput="updateRedirectLinkField(${idx}, 'label', this.value)">
+            </div>
+            <div>
+              <label class="form-label" style="font-size:0.76rem; margin-bottom:4px;">Target Redirect URL</label>
+              <input type="url" class="form-input" placeholder="https://sister-website.com" value="${escapeHtml(item.url || '')}" oninput="updateRedirectLinkField(${idx}, 'url', this.value)">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label" style="font-size:0.76rem; margin-bottom:6px;">Select Icon Preset or Enter Custom Icon Class / Image URL</label>
+            <div class="redirect-icon-config-row">
+              <div class="redirect-icon-presets">
+                ${presetsHtml}
+              </div>
+            </div>
+            <div class="redirect-row-top-grid" style="margin-top:8px;">
+              <input type="text" class="form-input" style="font-size:0.8rem;" placeholder="FontAwesome class (e.g. fas fa-globe)" value="${escapeHtml(item.icon || 'fas fa-external-link-alt')}" oninput="updateRedirectLinkField(${idx}, 'icon', this.value)">
+              <input type="url" class="form-input" style="font-size:0.8rem;" placeholder="Or paste custom icon image URL (optional)" value="${escapeHtml(item.icon_url || '')}" oninput="updateRedirectLinkField(${idx}, 'icon_url', this.value)">
+            </div>
+          </div>
+        </div>
+
+        <div class="redirect-row-actions">
+          <div class="redirect-order-btns">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="moveRedirectLink(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move Left / Up">
+              <i class="fas fa-arrow-up"></i>
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="moveRedirectLink(${idx}, 1)" ${idx === uiRedirectLinks.length - 1 ? 'disabled' : ''} title="Move Right / Down">
+              <i class="fas fa-arrow-down"></i>
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" style="color:#ef4444;" onclick="removeRedirectLink(${idx})" title="Delete Button">
+              <i class="fas fa-trash-alt"></i>
+            </button>
+          </div>
+          <label style="display:flex; align-items:center; gap:6px; font-size:0.78rem; color:#475569; cursor:pointer; margin-top:6px;">
+            <input type="checkbox" ${item.new_tab !== false ? 'checked' : ''} onchange="updateRedirectLinkField(${idx}, 'new_tab', this.checked)">
+            Open in new tab
+          </label>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  renderNavbarSimRedirects();
+}
+
+function addRedirectLink() {
+  if (uiRedirectLinks.length >= 20) {
+    showToast('Maximum 20 redirect buttons allowed.', 'warning');
+    return;
+  }
+  uiRedirectLinks.push({
+    label: `Sister Site ${uiRedirectLinks.length + 1}`,
+    url: '',
+    icon: 'fas fa-globe',
+    icon_url: '',
+    new_tab: true
+  });
+  renderRedirectLinksEditor();
+}
+
+function removeRedirectLink(idx) {
+  uiRedirectLinks.splice(idx, 1);
+  renderRedirectLinksEditor();
+}
+
+function moveRedirectLink(idx, delta) {
+  const target = idx + delta;
+  if (target < 0 || target >= uiRedirectLinks.length) return;
+  const [moved] = uiRedirectLinks.splice(idx, 1);
+  uiRedirectLinks.splice(target, 0, moved);
+  renderRedirectLinksEditor();
+}
+
+function updateRedirectLinkField(idx, field, value) {
+  if (!uiRedirectLinks[idx]) return;
+  uiRedirectLinks[idx][field] = value;
+  if (field === 'icon' || field === 'icon_url' || field === 'label') {
+    const row = document.querySelector(`.redirect-link-row[data-index="${idx}"]`);
+    const previewBox = row?.querySelector('.redirect-icon-preview-box');
+    if (previewBox) {
+      const item = uiRedirectLinks[idx];
+      previewBox.innerHTML = (item.icon_url && item.icon_url.trim())
+        ? `<img src="${escapeHtml(item.icon_url)}" alt="${escapeHtml(item.label || 'Icon')}">`
+        : `<i class="${escapeHtml(item.icon || 'fas fa-globe')}"></i>`;
+    }
+  }
+  renderNavbarSimRedirects();
+}
+
+function selectRedirectPresetIcon(idx, iconClass) {
+  if (!uiRedirectLinks[idx]) return;
+  uiRedirectLinks[idx].icon = iconClass;
+  uiRedirectLinks[idx].icon_url = '';
+  renderRedirectLinksEditor();
+}
+
+function clearRedirectCustomIcon(idx) {
+  if (!uiRedirectLinks[idx]) return;
+  uiRedirectLinks[idx].icon_url = '';
+  renderRedirectLinksEditor();
+}
+
+async function handleRedirectIconUpload(idx, e) {
+  const file = e.target.files?.[0];
+  if (!file || !uiRedirectLinks[idx]) return;
+
+  const formData = new FormData();
+  formData.append('avatar', file);
+
+  try {
+    showToast('Uploading button icon...', 'info');
+    const res = await fetch('/api/admin/ui-settings/redirect-icon', {
+      method: 'POST',
+      credentials: 'include',
+      body: formData
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Icon upload failed');
+    }
+    uiRedirectLinks[idx].icon_url = data.icon_url;
+    renderRedirectLinksEditor();
+    showToast('Button icon uploaded!', 'success');
+  } catch (err) {
+    console.error('Redirect icon upload error:', err);
+    showToast('Failed to upload icon: ' + err.message, 'error');
+  }
 }
 
 async function handleAppIconSelected(e) {
@@ -3658,7 +5138,8 @@ async function saveUISettings() {
       enable_pagination: $('#ui-setting-enable-pagination')?.checked ? 1 : 0,
       show_trending_banner: $('#ui-setting-show-trending')?.checked ? 1 : 0,
       accent_color: $('#ui-setting-accent-color')?.value || '#e1306c',
-      footer_text: $('#ui-setting-footer-text')?.value.trim() || '© 2026 MediaShare'
+      footer_text: $('#ui-setting-footer-text')?.value.trim() || '© 2026 MediaShare',
+      redirect_links: uiRedirectLinks
     };
 
     const res = await api('/api/admin/ui-settings', {
@@ -3692,10 +5173,665 @@ async function saveUISettings() {
   }
 }
 
+// ─── Traffic Monitoring & Analytics ──────────────────────────────
+let trafficState = {
+  period: '7d',
+  country: '',
+  referrer: '',
+  subjectId: '',
+  ip: '',
+  search: '',
+  page: 1,
+  limit: 20,
+  countriesData: [],
+  countriesPage: 1,
+  countriesLimit: 5,
+  referrersData: [],
+  referrersPage: 1,
+  referrersLimit: 5,
+  profilesData: [],
+  profilesPage: 1,
+  profilesLimit: 5
+};
+
+// Flag emoji lookup from country code
+function getCountryFlagEmoji(code) {
+  if (!code || code === 'XX' || code === 'UNKNOWN') return '🌐';
+  if (code === 'LOC') return '💻';
+  try {
+    const codePoints = code
+      .toUpperCase()
+      .split('')
+      .map(c => 127397 + c.charCodeAt());
+    return String.fromCodePoint(...codePoints);
+  } catch (e) {
+    return '🌐';
+  }
+}
+
+// Icon for referral websites & platforms
+function getReferrerIcon(domain) {
+  const d = (domain || '').toLowerCase();
+  if (d.includes('google')) return '🔍';
+  if (d.includes('instagram')) return '📸';
+  if (d.includes('twitter') || d.includes('t.co') || d.includes('x.com')) return '🐦';
+  if (d.includes('youtube')) return '▶️';
+  if (d.includes('facebook') || d.includes('fb.com')) return '👤';
+  if (d.includes('reddit')) return '🤖';
+  if (d.includes('tiktok')) return '🎵';
+  if (d.includes('pinterest')) return '📌';
+  if (d.includes('linkedin')) return '💼';
+  if (d.includes('bing') || d.includes('yahoo') || d.includes('duckduckgo')) return '🔎';
+  if (d.includes('direct') || d.includes('none') || d.includes('internal')) return '🔗';
+  return '🌐';
+}
+
+async function loadTrafficAnalytics() {
+  const period = $('#traffic-period-select')?.value || trafficState.period;
+  trafficState.period = period;
+
+  // 1. Fetch summary
+  try {
+    const params = new URLSearchParams({
+      period: trafficState.period,
+      country: trafficState.country,
+      subject_id: trafficState.subjectId,
+      ip: trafficState.ip
+    });
+    const summaryRes = await api(`/api/admin/traffic/summary?${params.toString()}`);
+    if (summaryRes.success && summaryRes.summary) {
+      const s = summaryRes.summary;
+      if ($('#stat-traffic-views')) $('#stat-traffic-views').textContent = (s.total_views || 0).toLocaleString();
+      if ($('#stat-traffic-visitors')) $('#stat-traffic-visitors').textContent = (s.unique_visitors || 0).toLocaleString();
+      if ($('#stat-traffic-countries')) $('#stat-traffic-countries').textContent = (s.total_countries || 0).toLocaleString();
+      if ($('#stat-traffic-top-country')) {
+        if (s.top_country) {
+          const flag = getCountryFlagEmoji(s.top_country.code);
+          $('#stat-traffic-top-country').innerHTML = `<span style="font-size: 1.1em; margin-right: 4px;">${flag}</span> ${escapeHtml(s.top_country.name)} <span style="font-size: 12px; color: var(--color-text-secondary);">(${s.top_country.count})</span>`;
+        } else {
+          $('#stat-traffic-top-country').textContent = 'None yet';
+        }
+      }
+      if ($('#stat-traffic-top-referrer')) {
+        if (s.top_referrer) {
+          const icon = getReferrerIcon(s.top_referrer.domain);
+          $('#stat-traffic-top-referrer').innerHTML = `<span style="font-size: 1.1em; margin-right: 4px;">${icon}</span> ${escapeHtml(s.top_referrer.domain)} <span style="font-size: 12px; color: var(--color-text-secondary);">(${s.top_referrer.count})</span>`;
+        } else {
+          $('#stat-traffic-top-referrer').textContent = 'None yet';
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Error loading traffic summary:', err);
+  }
+
+  // 2. Fetch country distribution
+  try {
+    const countryParams = new URLSearchParams({
+      period: trafficState.period,
+      subject_id: trafficState.subjectId
+    });
+    const cRes = await api(`/api/admin/traffic/countries?${countryParams.toString()}`);
+    if (cRes.success && cRes.countries) {
+      renderCountryDistribution(cRes.countries);
+      populateCountryFilterDropdown(cRes.countries);
+    }
+  } catch (err) {
+    console.warn('Error loading country distribution:', err);
+  }
+
+  // 3. Fetch referral websites distribution
+  try {
+    const refParams = new URLSearchParams({
+      period: trafficState.period,
+      subject_id: trafficState.subjectId
+    });
+    const rRes = await api(`/api/admin/traffic/referrers?${refParams.toString()}`);
+    if (rRes.success && rRes.referrers) {
+      renderReferrerDistribution(rRes.referrers);
+    }
+  } catch (err) {
+    console.warn('Error loading referrer distribution:', err);
+  }
+
+  // 4. Fetch per-profile bifurcation
+  try {
+    const profileParams = new URLSearchParams({
+      period: trafficState.period,
+      country: trafficState.country
+    });
+    const pRes = await api(`/api/admin/traffic/profiles?${profileParams.toString()}`);
+    if (pRes.success && pRes.profiles) {
+      renderProfileBifurcation(pRes.profiles);
+      populateProfileFilterDropdown(pRes.profiles);
+    }
+  } catch (err) {
+    console.warn('Error loading profile bifurcation:', err);
+  }
+
+  // 5. Fetch visitor access logs
+  await loadTrafficLogs();
+}
+
+function renderCountryDistribution(countries) {
+  trafficState.countriesData = countries || [];
+  trafficState.countriesPage = 1;
+  const countBadge = $('#traffic-country-count-badge');
+  if (countBadge) countBadge.textContent = `${trafficState.countriesData.length} Countries`;
+  renderCountryPage();
+}
+
+function renderCountryPage() {
+  const container = $('#traffic-country-bars');
+  const pag = $('#traffic-country-pagination');
+  const info = $('#traffic-country-pagination-info');
+  const indicator = $('#traffic-country-page-indicator');
+  const prevBtn = $('#traffic-country-prev');
+  const nextBtn = $('#traffic-country-next');
+  if (!container) return;
+
+  const data = trafficState.countriesData || [];
+  const total = data.length;
+  const limit = trafficState.countriesLimit || 5;
+  const maxPage = Math.max(1, Math.ceil(total / limit));
+  if (trafficState.countriesPage > maxPage) trafficState.countriesPage = maxPage;
+  const page = trafficState.countriesPage || 1;
+
+  if (total === 0) {
+    container.innerHTML = `
+      <div class="traffic-empty-state">
+        <div class="traffic-empty-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="2" y1="12" x2="22" y2="12"/>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+          </svg>
+        </div>
+        <h4 class="traffic-empty-title">No Geographic Traffic Yet</h4>
+        <p class="traffic-empty-desc">Profile views will automatically be mapped here by country origin in real time.</p>
+      </div>
+    `;
+    if (pag) pag.style.display = 'none';
+    return;
+  }
+
+  if (pag) pag.style.display = 'flex';
+  const startIdx = (page - 1) * limit;
+  const endIdx = Math.min(startIdx + limit, total);
+  const pageItems = data.slice(startIdx, endIdx);
+
+  container.innerHTML = pageItems.map(c => {
+    const flag = getCountryFlagEmoji(c.country_code);
+    const isSelected = trafficState.country === c.country_code;
+    return `
+      <div class="country-bar-item ${isSelected ? 'active-filter' : ''}" onclick="filterTrafficByCountry('${escapeHtml(c.country_code)}')">
+        <div class="country-bar-info">
+          <div class="country-bar-name">
+            <span class="country-flag">${flag}</span>
+            <span class="country-text">${escapeHtml(c.country_name)}</span>
+            <span class="country-code-pill">${escapeHtml(c.country_code)}</span>
+          </div>
+          <div class="country-bar-count">
+            <strong>${c.count.toLocaleString()}</strong> views (${c.percent}%)
+          </div>
+        </div>
+        <div class="country-bar-track">
+          <div class="country-bar-fill" style="width: ${Math.max(c.percent, 3)}%;"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  if (info) info.textContent = `Showing ${startIdx + 1}-${endIdx} of ${total} countries`;
+  if (indicator) indicator.textContent = `Page ${page} of ${maxPage}`;
+  if (prevBtn) prevBtn.disabled = page <= 1;
+  if (nextBtn) nextBtn.disabled = page >= maxPage;
+}
+
+function changeCountryPage(delta) {
+  const total = (trafficState.countriesData || []).length;
+  const limit = trafficState.countriesLimit || 5;
+  const maxPage = Math.max(1, Math.ceil(total / limit));
+  const newPage = (trafficState.countriesPage || 1) + delta;
+  if (newPage >= 1 && newPage <= maxPage) {
+    trafficState.countriesPage = newPage;
+    renderCountryPage();
+  }
+}
+
+function renderReferrerDistribution(referrers) {
+  trafficState.referrersData = referrers || [];
+  trafficState.referrersPage = 1;
+  const countBadge = $('#traffic-referrer-count-badge');
+  if (countBadge) countBadge.textContent = `${trafficState.referrersData.length} Sources`;
+  renderReferrerPage();
+}
+
+function renderReferrerPage() {
+  const container = $('#traffic-referrer-bars');
+  const pag = $('#traffic-referrer-pagination');
+  const info = $('#traffic-referrer-pagination-info');
+  const indicator = $('#traffic-referrer-page-indicator');
+  const prevBtn = $('#traffic-referrer-prev');
+  const nextBtn = $('#traffic-referrer-next');
+  if (!container) return;
+
+  const data = trafficState.referrersData || [];
+  const total = data.length;
+  const limit = trafficState.referrersLimit || 5;
+  const maxPage = Math.max(1, Math.ceil(total / limit));
+  if (trafficState.referrersPage > maxPage) trafficState.referrersPage = maxPage;
+  const page = trafficState.referrersPage || 1;
+
+  if (total === 0) {
+    container.innerHTML = `
+      <div class="traffic-empty-state">
+        <div class="traffic-empty-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+          </svg>
+        </div>
+        <h4 class="traffic-empty-title">No Referral Sources Yet</h4>
+        <p class="traffic-empty-desc">Websites, search engines, and platforms referring visitors will automatically be mapped here in real time.</p>
+      </div>
+    `;
+    if (pag) pag.style.display = 'none';
+    return;
+  }
+
+  if (pag) pag.style.display = 'flex';
+  const startIdx = (page - 1) * limit;
+  const endIdx = Math.min(startIdx + limit, total);
+  const pageItems = data.slice(startIdx, endIdx);
+
+  container.innerHTML = pageItems.map(r => {
+    const icon = getReferrerIcon(r.domain);
+    const isSelected = trafficState.referrer === r.domain;
+    return `
+      <div class="country-bar-item ${isSelected ? 'active-filter' : ''}" onclick="filterTrafficByReferrer('${escapeHtml(r.domain)}')">
+        <div class="country-bar-info">
+          <div class="country-bar-name">
+            <span class="country-flag">${icon}</span>
+            <span class="country-text">${escapeHtml(r.domain)}</span>
+          </div>
+          <div class="country-bar-count">
+            <strong>${r.count.toLocaleString()}</strong> views (${r.percent}%)
+          </div>
+        </div>
+        <div class="country-bar-track">
+          <div class="country-bar-fill" style="width: ${Math.max(r.percent, 3)}%; background: linear-gradient(90deg, #0ea5e9, #6366f1);"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  if (info) info.textContent = `Showing ${startIdx + 1}-${endIdx} of ${total} sources`;
+  if (indicator) indicator.textContent = `Page ${page} of ${maxPage}`;
+  if (prevBtn) prevBtn.disabled = page <= 1;
+  if (nextBtn) nextBtn.disabled = page >= maxPage;
+}
+
+function changeReferrerPage(delta) {
+  const total = (trafficState.referrersData || []).length;
+  const limit = trafficState.referrersLimit || 5;
+  const maxPage = Math.max(1, Math.ceil(total / limit));
+  const newPage = (trafficState.referrersPage || 1) + delta;
+  if (newPage >= 1 && newPage <= maxPage) {
+    trafficState.referrersPage = newPage;
+    renderReferrerPage();
+  }
+}
+
+function filterTrafficByReferrer(domain) {
+  if (trafficState.referrer === domain) {
+    trafficState.referrer = ''; // Toggle off
+    if (typeof showToast === 'function') showToast('Cleared referral website filter', 'info');
+  } else {
+    trafficState.referrer = domain;
+    if (typeof showToast === 'function') showToast(`Filtering traffic from: ${domain}`, 'info');
+  }
+  trafficState.page = 1;
+  loadTrafficLogs();
+}
+
+function renderProfileBifurcation(profiles) {
+  trafficState.profilesData = profiles || [];
+  trafficState.profilesPage = 1;
+  renderProfileBifurcationPage();
+}
+
+function renderProfileBifurcationPage() {
+  const tbody = $('#traffic-profiles-tbody');
+  const wrap = $('#traffic-profiles-wrap');
+  const empty = $('#traffic-profiles-empty');
+  const pag = $('#traffic-profiles-pagination');
+  const info = $('#traffic-profiles-pagination-info');
+  const indicator = $('#traffic-profiles-page-indicator');
+  const prevBtn = $('#traffic-profiles-prev');
+  const nextBtn = $('#traffic-profiles-next');
+  if (!tbody) return;
+
+  const data = trafficState.profilesData || [];
+  const total = data.length;
+  const limit = trafficState.profilesLimit || 5;
+  const maxPage = Math.max(1, Math.ceil(total / limit));
+  if (trafficState.profilesPage > maxPage) trafficState.profilesPage = maxPage;
+  const page = trafficState.profilesPage || 1;
+
+  if (total === 0) {
+    if (wrap) wrap.style.display = 'none';
+    if (empty) empty.style.display = 'flex';
+    if (pag) pag.style.display = 'none';
+    tbody.innerHTML = '';
+    return;
+  }
+
+  if (wrap) wrap.style.display = 'block';
+  if (empty) empty.style.display = 'none';
+  if (pag) pag.style.display = 'flex';
+
+  const startIdx = (page - 1) * limit;
+  const endIdx = Math.min(startIdx + limit, total);
+  const pageItems = data.slice(startIdx, endIdx);
+
+  tbody.innerHTML = pageItems.map(p => {
+    const avatar = p.avatar_url || '/uploads/avatars/default.svg';
+    const hasViews = (p.views || 0) > 0;
+    
+    // Country bifurcation badges
+    let countryBadgesHtml = '';
+    if (p.countries && p.countries.length > 0) {
+      countryBadgesHtml = `
+        <div class="bifurcation-badges-wrapper">
+          ${p.countries.map(c => `
+            <span class="bifurcation-pill" title="${escapeHtml(c.country_name)}: ${c.count} views (${c.percent}%)" onclick="filterTrafficByCountry('${escapeHtml(c.country_code)}')">
+              ${getCountryFlagEmoji(c.country_code)} ${escapeHtml(c.country_code)}: <strong>${c.percent}%</strong>
+            </span>
+          `).join('')}
+        </div>
+      `;
+    } else {
+      countryBadgesHtml = `<span style="color: var(--color-text-secondary); font-size: 13px;">No views in period</span>`;
+    }
+
+    return `
+      <tr>
+        <td>
+          <div class="traffic-profile-cell">
+            <img src="${escapeHtml(avatar)}" alt="${escapeHtml(p.name)}" class="traffic-profile-avatar" onerror="this.src='/uploads/avatars/default.svg'">
+            <div class="traffic-profile-meta">
+              <a href="/subjects/${encodeURIComponent(p.slug)}" target="_blank" class="traffic-profile-name" title="Open Public Profile">
+                ${escapeHtml(p.name)}
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 4px; vertical-align: middle;">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                  <polyline points="15 3 21 3 21 9"/>
+                  <line x1="10" y1="14" x2="21" y2="3"/>
+                </svg>
+              </a>
+              <span class="traffic-profile-slug">/${escapeHtml(p.slug)}</span>
+            </div>
+          </div>
+        </td>
+        <td>
+          <span class="badge ${hasViews ? 'badge-primary' : 'badge-neutral'}" style="font-size: 13px; font-weight: 600;">
+            ${(p.views || 0).toLocaleString()}
+          </span>
+        </td>
+        <td>
+          <span style="font-size: 13px; color: var(--color-text-secondary);">
+            ${(p.all_time_views || 0).toLocaleString()}
+          </span>
+        </td>
+        <td>
+          ${countryBadgesHtml}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  if (info) info.textContent = `Showing ${startIdx + 1}-${endIdx} of ${total} profiles`;
+  if (indicator) indicator.textContent = `Page ${page} of ${maxPage}`;
+  if (prevBtn) prevBtn.disabled = page <= 1;
+  if (nextBtn) nextBtn.disabled = page >= maxPage;
+}
+
+function changeProfileBifurcationPage(delta) {
+  const total = (trafficState.profilesData || []).length;
+  const limit = trafficState.profilesLimit || 5;
+  const maxPage = Math.max(1, Math.ceil(total / limit));
+  const newPage = (trafficState.profilesPage || 1) + delta;
+  if (newPage >= 1 && newPage <= maxPage) {
+    trafficState.profilesPage = newPage;
+    renderProfileBifurcationPage();
+  }
+}
+
+async function loadTrafficLogs() {
+  const tbody = $('#traffic-logs-tbody');
+  const wrap = $('#traffic-logs-wrap');
+  const empty = $('#traffic-logs-empty');
+  if (wrap) wrap.style.display = 'block';
+  if (empty) empty.style.display = 'none';
+  if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 25px;">Loading logs...</td></tr>`;
+
+  try {
+    const params = new URLSearchParams({
+      page: trafficState.page,
+      limit: trafficState.limit,
+      period: trafficState.period,
+      country: trafficState.country,
+      referrer: trafficState.referrer,
+      subject_id: trafficState.subjectId,
+      ip: trafficState.ip,
+      search: trafficState.search
+    });
+
+    const res = await api(`/api/admin/traffic/logs?${params.toString()}`);
+    if (res.success) {
+      renderTrafficLogs(res.logs || [], res.pagination);
+    }
+  } catch (err) {
+    console.error('Failed to load traffic logs:', err);
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--color-error); padding: 20px;">Failed to load logs: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function renderTrafficLogs(logs, pagination) {
+  const tbody = $('#traffic-logs-tbody');
+  const wrap = $('#traffic-logs-wrap');
+  const empty = $('#traffic-logs-empty');
+  if (!tbody) return;
+
+  if (!logs || logs.length === 0) {
+    if (wrap) wrap.style.display = 'none';
+    if (empty) empty.style.display = 'flex';
+    tbody.innerHTML = '';
+    updateTrafficPagination(0, 0, 1, 1);
+    return;
+  }
+
+  if (wrap) wrap.style.display = 'block';
+  if (empty) empty.style.display = 'none';
+
+  tbody.innerHTML = logs.map(l => {
+    const flag = getCountryFlagEmoji(l.country_code);
+    const dateFormatted = new Date(l.created_at).toLocaleString([], {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'
+    });
+    const deviceBadgeClass = l.device_type === 'mobile' ? 'badge-warning' : (l.device_type === 'tablet' ? 'badge-info' : 'badge-neutral');
+    
+    return `
+      <tr>
+        <td style="font-size: 12px; color: var(--color-text-secondary); white-space: nowrap;">
+          ${escapeHtml(dateFormatted)}
+        </td>
+        <td>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <img src="${escapeHtml(l.subject_avatar || '/uploads/avatars/default.svg')}" alt="" style="width: 24px; height: 24px; border-radius: 50%; object-fit: cover;">
+            <a href="/subjects/${encodeURIComponent(l.subject_slug || '')}" target="_blank" style="font-weight: 500; color: var(--color-primary); text-decoration: none;">
+              ${escapeHtml(l.subject_name || 'Deleted Profile')}
+            </a>
+          </div>
+        </td>
+        <td>
+          <span class="traffic-ip-badge" onclick="filterTrafficByIp('${escapeHtml(l.ip_address)}')" title="Click to filter by this IP">
+            <code>${escapeHtml(l.ip_address)}</code>
+          </span>
+        </td>
+        <td>
+          ${l.referrer_domain && l.referrer_domain !== 'Direct / None' ? `
+            <span class="traffic-ip-badge" onclick="filterTrafficByReferrer('${escapeHtml(l.referrer_domain)}')" title="Referrer: ${escapeHtml(l.referrer || l.referrer_domain)}">
+              <span style="font-size: 1.05em; margin-right: 3px;">${getReferrerIcon(l.referrer_domain)}</span>
+              <span style="font-size: 12px; font-weight: 500;">${escapeHtml(l.referrer_domain)}</span>
+            </span>
+          ` : `
+            <span style="font-size: 12px; color: var(--color-text-secondary); display: inline-flex; align-items: center; gap: 4px;">
+              <span>🔗</span> Direct / None
+            </span>
+          `}
+        </td>
+        <td>
+          <span style="cursor: pointer;" onclick="filterTrafficByCountry('${escapeHtml(l.country_code)}')">
+            <span style="font-size: 1.1em; margin-right: 4px;">${flag}</span>
+            ${escapeHtml(l.country_name || l.country_code || 'Unknown')}
+          </span>
+        </td>
+        <td>
+          <span style="font-size: 13px; color: var(--color-text-secondary);">
+            ${escapeHtml(l.city || '-')}
+          </span>
+        </td>
+        <td>
+          <span class="badge ${deviceBadgeClass}" style="text-transform: capitalize; font-size: 11px;">
+            ${escapeHtml(l.device_type || 'desktop')}
+          </span>
+        </td>
+        <td>
+          <button class="btn btn-ghost btn-sm" onclick="filterTrafficByIp('${escapeHtml(l.ip_address)}')" title="Filter by this IP">
+            Filter IP
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  if (pagination) {
+    updateTrafficPagination(pagination.total, logs.length, pagination.page, pagination.totalPages);
+  }
+}
+
+function updateTrafficPagination(total, pageCount, currentPage, totalPages) {
+  const start = total === 0 ? 0 : (currentPage - 1) * trafficState.limit + 1;
+  const end = total === 0 ? 0 : Math.min(start + pageCount - 1, total);
+  
+  if ($('#traffic-logs-pagination-info')) {
+    $('#traffic-logs-pagination-info').textContent = `Showing ${start}-${end} of ${total} visits`;
+  }
+  if ($('#traffic-logs-page-indicator')) {
+    $('#traffic-logs-page-indicator').textContent = `Page ${currentPage} of ${totalPages || 1}`;
+  }
+  if ($('#traffic-logs-prev')) {
+    $('#traffic-logs-prev').disabled = currentPage <= 1;
+  }
+  if ($('#traffic-logs-next')) {
+    $('#traffic-logs-next').disabled = currentPage >= totalPages;
+  }
+}
+
+function changeTrafficLogsPage(delta) {
+  trafficState.page = Math.max(1, trafficState.page + delta);
+  loadTrafficLogs();
+}
+
+function searchTrafficLogs() {
+  trafficState.search = $('#traffic-search-input')?.value?.trim() || $('#traffic-log-search')?.value?.trim() || '';
+  trafficState.page = 1;
+  loadTrafficLogs();
+}
+
+function populateCountryFilterDropdown(countries) {
+  const select = $('#traffic-filter-country');
+  if (!select) return;
+  const currentVal = trafficState.country;
+  select.innerHTML = '<option value="">All Countries</option>' +
+    countries.map(c => `
+      <option value="${escapeHtml(c.country_code)}" ${currentVal === c.country_code ? 'selected' : ''}>
+        ${getCountryFlagEmoji(c.country_code)} ${escapeHtml(c.country_name)} (${c.count})
+      </option>
+    `).join('');
+}
+
+function populateProfileFilterDropdown(profiles) {
+  const select = $('#traffic-filter-profile');
+  if (!select) return;
+  const currentVal = trafficState.subjectId;
+  select.innerHTML = '<option value="">All Profiles</option>' +
+    profiles.map(p => `
+      <option value="${p.id}" ${String(currentVal) === String(p.id) ? 'selected' : ''}>
+        ${escapeHtml(p.name)} (${p.views || 0} views)
+      </option>
+    `).join('');
+}
+
+function applyTrafficFilters() {
+  trafficState.search = $('#traffic-search-input')?.value?.trim() || $('#traffic-log-search')?.value?.trim() || '';
+  trafficState.country = $('#traffic-filter-country')?.value || '';
+  trafficState.subjectId = $('#traffic-filter-profile')?.value || '';
+  trafficState.ip = $('#traffic-filter-ip')?.value?.trim() || '';
+  trafficState.page = 1;
+  loadTrafficAnalytics();
+}
+
+function resetTrafficFilters() {
+  trafficState.country = '';
+  trafficState.referrer = '';
+  trafficState.subjectId = '';
+  trafficState.ip = '';
+  trafficState.search = '';
+  trafficState.page = 1;
+  if ($('#traffic-search-input')) $('#traffic-search-input').value = '';
+  if ($('#traffic-filter-country')) $('#traffic-filter-country').value = '';
+  if ($('#traffic-filter-profile')) $('#traffic-filter-profile').value = '';
+  if ($('#traffic-filter-ip')) $('#traffic-filter-ip').value = '';
+  if ($('#traffic-log-search')) $('#traffic-log-search').value = '';
+  loadTrafficAnalytics();
+}
+
+function filterTrafficByCountry(countryCode) {
+  if (trafficState.country === countryCode) {
+    trafficState.country = ''; // Toggle off
+  } else {
+    trafficState.country = countryCode;
+  }
+  if ($('#traffic-filter-country')) $('#traffic-filter-country').value = trafficState.country;
+  trafficState.page = 1;
+  loadTrafficAnalytics();
+}
+
+function filterTrafficByIp(ip) {
+  trafficState.ip = ip;
+  if ($('#traffic-filter-ip')) $('#traffic-filter-ip').value = ip;
+  trafficState.page = 1;
+  loadTrafficAnalytics();
+  showToast(`Filtering traffic by IP: ${ip}`, 'info');
+}
+
 // Global bindings for inline event handlers
+window.loadTrafficAnalytics = loadTrafficAnalytics;
+window.applyTrafficFilters = applyTrafficFilters;
+window.resetTrafficFilters = resetTrafficFilters;
+window.searchTrafficLogs = searchTrafficLogs;
+window.changeTrafficLogsPage = changeTrafficLogsPage;
+window.filterTrafficByCountry = filterTrafficByCountry;
+window.filterTrafficByIp = filterTrafficByIp;
+window.filterTrafficByReferrer = filterTrafficByReferrer;
+window.testStreamtapeConnection = testStreamtapeConnection;
 window.openUserDetail = openUserDetail;
 window.openSubjectModal = openSubjectModal;
 window.clearSelection = clearSelection;
+window.handleCheckboxChange = handleCheckboxChange;
+window.handleSelectAll = handleSelectAll;
 window.executeBulkAction = executeBulkAction;
 window.showView = showView;
 window.logout = logout;
@@ -3726,6 +5862,16 @@ window.applyGridPreset = applyGridPreset;
 window.selectCustomGrid = selectCustomGrid;
 window.onCustomGridParamChange = onCustomGridParamChange;
 window.updateLiveBrandingPreview = updateLiveBrandingPreview;
+window.addRedirectLink = addRedirectLink;
+window.removeRedirectLink = removeRedirectLink;
+window.moveRedirectLink = moveRedirectLink;
+window.updateRedirectLinkField = updateRedirectLinkField;
+window.selectRedirectPresetIcon = selectRedirectPresetIcon;
+window.clearRedirectCustomIcon = clearRedirectCustomIcon;
+window.handleRedirectIconUpload = handleRedirectIconUpload;
+window.changeCountryPage = changeCountryPage;
+window.changeReferrerPage = changeReferrerPage;
+window.changeProfileBifurcationPage = changeProfileBifurcationPage;
 
 // Start
 document.addEventListener('DOMContentLoaded', init);

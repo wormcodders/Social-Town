@@ -3,18 +3,20 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { z } = require('zod');
 const config = require('../config');
-const { db, dbRun, dbGet, dbAll, testSupabase, initSupabase } = require('../db');
+const { db, dbRun, dbGet, dbAll, testSupabase, initSupabase, logSystemError } = require('../db');
 const { adminAuth } = require('../middleware/adminAuth');
 const { asyncHandler } = require('../middleware/errors');
 const aiService = require('../utils/aiService');
 const aiWorker = require('../utils/aiBackgroundWorker');
 const cloudStorage = require('../utils/cloudStorage');
+const trafficAnalytics = require('../utils/trafficAnalytics');
 const {
   adminLoginSchema: loginSchema,
   createSubjectSchema,
   updateSubjectSchema,
   sanitizeText,
   generateSafeBaseSlug,
+  sanitizeRedirectLinks,
 } = require('../utils/security');
 
 const router = express.Router();
@@ -470,27 +472,325 @@ router.get('/stats', adminAuth, asyncHandler(async (req, res) => {
   const mediaCount = await dbGet('SELECT COUNT(*) as count FROM media');
   const likesCount = await dbGet('SELECT COUNT(*) as count FROM likes');
   const commentsCount = await dbGet('SELECT COUNT(*) as count FROM comments');
+  const sharesResult = await dbGet('SELECT COALESCE(SUM(share_count), 0) as count FROM media');
+  const errorsResult = await dbGet("SELECT COUNT(*) as count FROM error_logs WHERE status = 'unresolved'").catch(() => ({ count: 0 }));
+
+  const likes = Number(likesCount?.count || 0);
+  const comments = Number(commentsCount?.count || 0);
+  const shares = Number(sharesResult?.count || 0);
 
   res.json({
     stats: {
-      users: usersCount?.count || 0,
-      subjects: subjectsCount?.count || 0,
-      media: mediaCount?.count || 0,
-      likes: likesCount?.count || 0,
-      comments: commentsCount?.count || 0,
+      users: Number(usersCount?.count || 0),
+      subjects: Number(subjectsCount?.count || 0),
+      media: Number(mediaCount?.count || 0),
+      likes,
+      comments,
+      shares,
+      total_engagements: likes + comments + shares,
+      unresolved_errors: Number(errorsResult?.count || 0),
     },
   });
+}));
+
+// GET /api/admin/engagement-summary - Summary of viewer engagements & favorites
+router.get('/engagement-summary', adminAuth, asyncHandler(async (req, res) => {
+  const likesCount = await dbGet('SELECT COUNT(*) as count FROM likes');
+  const commentsCount = await dbGet('SELECT COUNT(*) as count FROM comments');
+  const sharesResult = await dbGet('SELECT COALESCE(SUM(share_count), 0) as count FROM media');
+
+  const totalLikes = Number(likesCount?.count || 0);
+  const totalComments = Number(commentsCount?.count || 0);
+  const totalShares = Number(sharesResult?.count || 0);
+  const totalEngagements = totalLikes + totalComments + totalShares;
+
+  // Most liked active profiles
+  const mostLiked = await dbAll(`
+    SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COUNT(l.id) as count
+    FROM subjects s
+    JOIN media m ON m.subject_id = s.id
+    JOIN likes l ON l.media_id = m.id
+    WHERE s.is_active = 1
+    GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
+    ORDER BY count DESC
+    LIMIT 6
+  `);
+
+  // Most commented active profiles
+  const mostCommented = await dbAll(`
+    SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COUNT(c.id) as count
+    FROM subjects s
+    JOIN media m ON m.subject_id = s.id
+    JOIN comments c ON c.media_id = m.id
+    WHERE s.is_active = 1
+    GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
+    ORDER BY count DESC
+    LIMIT 6
+  `);
+
+  // Most shared active profiles
+  const mostShared = await dbAll(`
+    SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COALESCE(SUM(m.share_count), 0) as count
+    FROM subjects s
+    JOIN media m ON m.subject_id = s.id
+    WHERE s.is_active = 1
+    GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
+    HAVING COALESCE(SUM(m.share_count), 0) > 0
+    ORDER BY count DESC
+    LIMIT 6
+  `);
+
+  // Top overall profiles
+  const topOverall = await dbAll(`
+    SELECT 
+      s.id, s.name, s.slug, s.avatar_url, s.country,
+      COALESCE(l.like_count, 0) as likes,
+      COALESCE(c.comment_count, 0) as comments,
+      COALESCE(m_shares.share_count, 0) as shares,
+      (COALESCE(l.like_count, 0) + COALESCE(c.comment_count, 0) + COALESCE(m_shares.share_count, 0)) as total_score
+    FROM subjects s
+    LEFT JOIN (
+      SELECT m.subject_id, COUNT(l2.id) as like_count
+      FROM media m
+      JOIN likes l2 ON l2.media_id = m.id
+      GROUP BY m.subject_id
+    ) l ON l.subject_id = s.id
+    LEFT JOIN (
+      SELECT m.subject_id, COUNT(c2.id) as comment_count
+      FROM media m
+      JOIN comments c2 ON c2.media_id = m.id
+      GROUP BY m.subject_id
+    ) c ON c.subject_id = s.id
+    LEFT JOIN (
+      SELECT m.subject_id, SUM(m.share_count) as share_count
+      FROM media m
+      GROUP BY m.subject_id
+    ) m_shares ON m_shares.subject_id = s.id
+    WHERE s.is_active = 1
+    ORDER BY total_score DESC
+    LIMIT 10
+  `);
+
+  // Recent likes (up to 15)
+  const recentLikes = await dbAll(`
+    SELECT 
+      'like' as activity_type,
+      l.id,
+      l.created_at,
+      COALESCE(u.username, 'Viewer') as user_name,
+      u.avatar_url as user_avatar,
+      s.id as subject_id,
+      s.name as subject_name,
+      s.slug as subject_slug,
+      s.avatar_url as subject_avatar,
+      m.id as media_id,
+      m.thumb_url as media_thumb,
+      m.type as media_type,
+      NULL as comment_text
+    FROM likes l
+    LEFT JOIN users u ON u.id = l.user_id
+    JOIN media m ON m.id = l.media_id
+    JOIN subjects s ON s.id = m.subject_id
+    ORDER BY l.created_at DESC
+    LIMIT 15
+  `);
+
+  // Recent comments (up to 15)
+  const recentComments = await dbAll(`
+    SELECT 
+      'comment' as activity_type,
+      c.id,
+      c.created_at,
+      COALESCE(u.username, c.guest_name, 'Guest') as user_name,
+      u.avatar_url as user_avatar,
+      s.id as subject_id,
+      s.name as subject_name,
+      s.slug as subject_slug,
+      s.avatar_url as subject_avatar,
+      m.id as media_id,
+      m.thumb_url as media_thumb,
+      m.type as media_type,
+      c.content as comment_text
+    FROM comments c
+    LEFT JOIN users u ON u.id = c.user_id
+    JOIN media m ON m.id = c.media_id
+    JOIN subjects s ON s.id = m.subject_id
+    ORDER BY c.created_at DESC
+    LIMIT 15
+  `);
+
+  const recentEngagements = [...recentLikes, ...recentComments]
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 20);
+
+  // Generate an automated insight summary string
+  let summaryText = 'No engagement activity recorded yet.';
+  if (topOverall.length > 0 && Number(topOverall[0].total_score) > 0) {
+    const leader = topOverall[0];
+    const likedLeader = mostLiked[0];
+    const commentedLeader = mostCommented[0];
+    const sharedLeader = mostShared[0];
+
+    const parts = [];
+    parts.push(`Top performing profile overall is ${leader.name} with ${leader.total_score} total interactions (${leader.likes} likes, ${leader.comments} comments, ${leader.shares} shares).`);
+    if (likedLeader && Number(likedLeader.count) > 0) {
+      parts.push(`Most popular by likes: ${likedLeader.name} (${likedLeader.count} likes).`);
+    }
+    if (commentedLeader && Number(commentedLeader.count) > 0) {
+      parts.push(`Highest community discussion: ${commentedLeader.name} (${commentedLeader.count} comments).`);
+    }
+    if (sharedLeader && Number(sharedLeader.count) > 0) {
+      parts.push(`Most shared virally: ${sharedLeader.name} (${sharedLeader.count} shares).`);
+    }
+    summaryText = parts.join(' ');
+  }
+
+  res.json({
+    totals: {
+      likes: totalLikes,
+      comments: totalComments,
+      shares: totalShares,
+      engagements: totalEngagements,
+    },
+    favorites: {
+      most_liked: mostLiked[0] || null,
+      most_commented: mostCommented[0] || null,
+      most_shared: mostShared[0] || null,
+      top_overall: topOverall[0] || null,
+    },
+    rankings: {
+      most_liked: mostLiked,
+      most_commented: mostCommented,
+      most_shared: mostShared,
+      top_overall: topOverall,
+    },
+    recent_engagements: recentEngagements,
+    summary_insight: summaryText,
+  });
+}));
+
+// ============================================
+// SYSTEM ERROR LOGS ENDPOINTS
+// ============================================
+
+// GET /api/admin/errors - List system error logs
+router.get('/errors', adminAuth, asyncHandler(async (req, res) => {
+  const { page = 1, limit = 25, type = 'all', status = 'all', search } = req.query;
+  const offset = (Math.max(1, parseInt(page, 10)) - 1) * parseInt(limit, 10);
+  const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10)));
+
+  const conditions = [];
+  const params = [];
+
+  if (type && type !== 'all') {
+    conditions.push('type = ?');
+    params.push(type);
+  }
+
+  if (status && status !== 'all') {
+    conditions.push('status = ?');
+    params.push(status);
+  }
+
+  if (search) {
+    conditions.push('(message LIKE ? OR details LIKE ? OR path LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const totalRow = await dbGet(`SELECT COUNT(*) as count FROM error_logs ${whereClause}`, params);
+  const total = Number(totalRow?.count || 0);
+
+  const errors = await dbAll(
+    `SELECT * FROM error_logs ${whereClause} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+
+  const unresolvedRow = await dbGet("SELECT COUNT(*) as count FROM error_logs WHERE status = 'unresolved'");
+  const unresolvedCount = Number(unresolvedRow?.count || 0);
+
+  // Group counts by type
+  const typeRows = await dbAll(`
+    SELECT type, COUNT(*) as count 
+    FROM error_logs 
+    GROUP BY type
+    ORDER BY count DESC
+  `);
+  const typeCounts = {};
+  for (const row of typeRows) {
+    typeCounts[row.type] = Number(row.count);
+  }
+
+  res.json({
+    errors,
+    pagination: {
+      total,
+      page: parseInt(page, 10),
+      limit: pageSize,
+      pages: Math.ceil(total / pageSize) || 1,
+    },
+    unresolved_count: unresolvedCount,
+    type_counts: typeCounts,
+  });
+}));
+
+// DELETE /api/admin/errors/:id - Delete single error log
+router.delete('/errors/:id', adminAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const result = await dbRun('DELETE FROM error_logs WHERE id = ?', [id]);
+  res.json({ success: true, message: 'Error log deleted', id });
+}));
+
+// POST /api/admin/errors/clear-all - Clear/delete multiple or all error logs
+router.post('/errors/clear-all', adminAuth, asyncHandler(async (req, res) => {
+  const { type = 'all', status = 'all' } = req.body || {};
+  const conditions = [];
+  const params = [];
+
+  if (type && type !== 'all') {
+    conditions.push('type = ?');
+    params.push(type);
+  }
+
+  if (status && status !== 'all') {
+    conditions.push('status = ?');
+    params.push(status);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const result = await dbRun(`DELETE FROM error_logs ${whereClause}`, params);
+
+  res.json({
+    success: true,
+    message: 'Error logs cleared successfully',
+    changes: result?.changes || 0,
+  });
+}));
+
+// POST /api/admin/errors/:id/resolve - Mark error log as resolved
+router.post('/errors/:id/resolve', adminAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  await dbRun("UPDATE error_logs SET status = 'resolved' WHERE id = ?", [id]);
+  res.json({ success: true, message: 'Error marked as resolved', id });
 }));
 
 // ============================================
 // AVATAR UPLOAD ENDPOINTS
 // ============================================
 
-function handleAvatarUpload(req, folderName = null) {
+function handleAvatarUpload(req, folderName = null, options = {}) {
+  const preserveTransparency = Boolean(options.preserveTransparency);
   return new Promise((resolve, reject) => {
     const Busboy = require('busboy');
     const path = require('path');
-    const { processImage, isValidImageType, convertToJpg } = require('../utils/upload');
+    const {
+      processImage,
+      processTransparentIcon,
+      isValidImageType,
+      convertToJpg,
+      convertToTransparentPng,
+    } = require('../utils/upload');
     const bb = Busboy({
       headers: req.headers,
       limits: { files: 1, fileSize: 10 * 1024 * 1024 }
@@ -509,10 +809,13 @@ function handleAvatarUpload(req, folderName = null) {
       const cleanMime = (mimeType || '').toLowerCase().split(';')[0].trim();
       const ext = path.extname(filename).toLowerCase();
       const validExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp', '.tiff'];
-      const isImage = isValidImageType(cleanMime) || validExts.includes(ext);
+      if (preserveTransparency) validExts.push('.svg');
+      const isImage = isValidImageType(cleanMime) || (preserveTransparency && cleanMime === 'image/svg+xml') || validExts.includes(ext);
 
       if (!isImage) {
-        parsingError = new Error('Invalid image type. Only JPG, PNG, GIF, WebP allowed.');
+        parsingError = new Error(preserveTransparency
+          ? 'Invalid icon type. Only PNG, SVG, JPG, GIF, WebP allowed.'
+          : 'Invalid image type. Only JPG, PNG, GIF, WebP allowed.');
         file.resume();
         return;
       }
@@ -527,28 +830,55 @@ function handleAvatarUpload(req, folderName = null) {
               return rejectFile(new Error('Uploaded file is empty'));
             }
 
-            // Automatically convert any image format to JPEG in memory first
-            const { buffer: jpgBuffer, filename: jpgFilename, mimeType: jpgMime } = await convertToJpg(buffer, filename, {
-              width: 400,
-              height: 400,
-              fit: 'cover',
-              quality: 85
-            });
+            // Preserve alpha channel as PNG for UI/redirect icons; otherwise convert avatars to JPEG
+            const processed = preserveTransparency
+              ? await convertToTransparentPng(buffer, filename, { size: 256 })
+              : await convertToJpg(buffer, filename, {
+                  width: 400,
+                  height: 400,
+                  fit: 'cover',
+                  quality: 85
+                });
 
             const settings = await aiService.getAISettings();
             if (settings.storage_provider === 'cloud') {
               try {
-                const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName);
+                const readiness = await cloudStorage.getCloudAuthReadiness();
+                if (!readiness.providers.imglink) {
+                  const credErr = new Error('ImgLink API Key is required for cloud avatar uploads (anonymous uploads are disabled).');
+                  credErr.statusCode = 400;
+                  return rejectFile(credErr);
+                }
+                const cloudResult = await cloudStorage.uploadImageToImgLink(
+                  processed.buffer,
+                  processed.filename,
+                  processed.mimeType,
+                  null,
+                  folderName,
+                  3
+                );
                 if (cloudResult && cloudResult.url) {
                   return resolveFile(cloudResult.url);
                 }
+                throw new Error('ImgLink did not return an image URL');
               } catch (cloudErr) {
-                console.warn('[Avatar Upload] ImgLink upload failed, falling back to local:', cloudErr.message);
+                console.error('[Avatar Upload] ImgLink upload failed:', cloudErr.message);
+                logSystemError('upload', `Avatar upload failed on ImgLink: ${cloudErr.message}`, { filename, error: cloudErr.message }, req.originalUrl || '/api/admin/avatar');
+                const errOut = new Error(`Avatar upload failed on ImgLink: ${cloudErr.message}`);
+                if (cloudErr.isRateLimit || cloudErr.statusCode === 429) {
+                  errOut.statusCode = 429;
+                  errOut.isRateLimit = true;
+                } else if (cloudErr.statusCode) {
+                  errOut.statusCode = cloudErr.statusCode;
+                }
+                return rejectFile(errOut);
               }
+            } else {
+              const result = preserveTransparency
+                ? await processTransparentIcon(buffer, filename)
+                : await processImage(processed.buffer, 'avatar', processed.filename);
+              return resolveFile(result.url);
             }
-
-            const result = await processImage(jpgBuffer, 'avatar', jpgFilename);
-            resolveFile(result.url);
           } catch (err) {
             rejectFile(err);
           }
@@ -656,6 +986,15 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
     return res.status(404).json({ error: 'Subject not found' });
   }
 
+  // Enforce authenticated cloud credentials before accepting uploads (no anonymous mode)
+  const cloudReadiness = await cloudStorage.getCloudAuthReadiness();
+  if (cloudReadiness.storage_provider === 'cloud' && !cloudReadiness.authenticated_ready) {
+    return res.status(400).json({
+      error: `Authenticated cloud credentials required (missing: ${cloudReadiness.missing_credentials.join(', ')}). Anonymous uploads are disabled.`,
+      missing_credentials: cloudReadiness.missing_credentials
+    });
+  }
+
   // Handle multipart form data
   const Busboy = require('busboy');
   const path = require('path');
@@ -702,12 +1041,21 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
         
         try {
           let originalUrl = '';
+          let backupUrl = '';
+          let streamtapeId = '';
+          let catboxId = '';
+          let streamtapeUrl = '';
           let thumbUrl = '';
           let storageProvider = 'local';
           let externalId = '';
+          let fileSize = buffer.length;
 
           const settings = await aiService.getAISettings();
           const useCloud = settings.storage_provider === 'cloud';
+          let localPath = '';
+          let streamtapeStatus = '';
+          let catboxStatus = '';
+          let warning = null;
 
           if (isImage) {
             // Automatically convert any uploaded image to optimized JPEG in memory
@@ -717,66 +1065,84 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
 
             if (useCloud) {
               try {
-                const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, subject?.name);
+                // Cloud image upload: ImgLink.cc only with 3 retries, no fallback
+                const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, subject?.name, 3);
                 originalUrl = cloudResult.url;
                 thumbUrl = cloudResult.thumb_url;
                 externalId = cloudResult.id || '';
                 storageProvider = 'imglink';
               } catch (cloudErr) {
-                console.warn('[Media Upload] ImgLink failed, falling back to local:', cloudErr.message);
+                const errMsg = `Image upload failed for "${filename}" on ImgLink: ${cloudErr.message}`;
+                console.error(`[Media Upload] ${errMsg}`);
+                logSystemError('upload', errMsg, { filename, error: cloudErr.message }, `/api/admin/subjects/${id}/media`);
+                files.push({
+                  error: errMsg,
+                  filename,
+                  isRateLimit: Boolean(cloudErr.isRateLimit || cloudErr.statusCode === 429),
+                  statusCode: cloudErr.statusCode || 400
+                });
+                fileCount++;
+                resolveFile();
+                return;
               }
-            }
-
-            if (!originalUrl) {
-              // Local fallback for images - saves as .jpg
+            } else {
+              // Local storage - saves as .jpg
               const original = await processImage(jpgBuffer, 'original', jpgFilename);
               const thumb = await processImage(jpgBuffer, 'thumb', jpgFilename);
               originalUrl = original.url;
               thumbUrl = thumb.url;
+              storageProvider = 'local';
             }
           } else {
-            // For video
+            // For video: Dual upload to Streamtape (primary) + Catbox (secondary dump) with ImgLink first frame poster
             if (useCloud) {
-              try {
-                const catboxResult = await cloudStorage.uploadVideoToCatbox(buffer, filename);
-                originalUrl = catboxResult.url;
-                storageProvider = 'catbox';
-                externalId = catboxResult.filename || '';
+              const dualRes = await cloudStorage.uploadVideoDual(buffer, filename, mimeType || 'video/mp4', subject?.name);
+              originalUrl = dualRes.original_url;
+              backupUrl = dualRes.backup_url;
+              streamtapeId = dualRes.streamtape_id;
+              catboxId = dualRes.catbox_id;
+              streamtapeUrl = dualRes.streamtape_url;
+              thumbUrl = dualRes.thumb_url;
+              storageProvider = dualRes.storage_provider;
+              externalId = streamtapeId || catboxId || '';
+              fileSize = dualRes.file_size || buffer.length;
+              streamtapeStatus = dualRes.streamtape_status;
+              catboxStatus = dualRes.catbox_status;
 
-                // Generate poster thumbnail from first frame for video and upload to ImgLink
-                try {
-                  const { extractVideoFirstFrame } = require('../utils/aiService');
-                  const thumbsDir = path.join(config.UPLOADS_DIR, 'thumbs');
-                  if (!fs.existsSync(thumbsDir)) fs.mkdirSync(thumbsDir, { recursive: true });
-
-                  const tempExt = path.extname(filename).toLowerCase() || '.mp4';
-                  const tempVideoName = `upload_tmp_${Date.now()}${tempExt}`;
-                  const tempVideoPath = path.join(thumbsDir, tempVideoName);
-                  await fs.promises.writeFile(tempVideoPath, buffer);
-
-                  const frameRes = extractVideoFirstFrame(tempVideoPath);
-                  await fs.promises.unlink(tempVideoPath).catch(() => {});
-
-                  if (frameRes && frameRes.filePath && fs.existsSync(frameRes.filePath)) {
-                    const frameBuf = await fs.promises.readFile(frameRes.filePath);
-                    const posterCloud = await cloudStorage.uploadImageToImgLink(frameBuf, path.basename(frameRes.filePath), 'image/jpeg', null, subject?.name);
-                    thumbUrl = posterCloud.thumb_url || posterCloud.url || frameRes.url;
-                  }
-                } catch (pErr) {
-                  console.warn('Video poster cloud upload error:', pErr.message);
-                }
-              } catch (catboxErr) {
-                console.warn('[Media Upload] Catbox failed, falling back to local:', catboxErr.message);
+              // Never create any local copy (video or thumbnail) when cloud storage is enabled
+              if (streamtapeStatus === 'failed' && catboxStatus === 'failed') {
+                const errMsg = `Video upload failed for "${filename}" on both Streamtape & Catbox.moe after 3 retries.`;
+                console.error(`[Media Upload] ${errMsg}`);
+                logSystemError('upload', errMsg, { filename, streamtapeError: dualRes.streamtape_error, catboxError: dualRes.catbox_error }, `/api/admin/subjects/${id}/media`);
+                files.push({ error: errMsg, filename });
+                fileCount++;
+                resolveFile();
+                return;
               }
-            }
 
-            if (!originalUrl) {
+              if (streamtapeStatus === 'ready' && catboxStatus === 'failed') {
+                if (streamtapeId) {
+                  await cloudStorage.deleteFromStreamtape(streamtapeId).catch(() => {});
+                }
+                const errMsg = `Video upload failed for "${filename}": Catbox.moe failed after 3 retries (cannot replicate back from Streamtape when cloud storage is enabled).`;
+                console.error(`[Media Upload] ${errMsg}`);
+                logSystemError('upload', errMsg, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/admin/subjects/${id}/media`);
+                files.push({ error: errMsg, filename });
+                fileCount++;
+                resolveFile();
+                return;
+              }
+
+              if (streamtapeStatus === 'failed' && catboxStatus === 'ready') {
+                warning = `Video uploaded to Catbox.moe, but Streamtape failed after 3 retries. You can retry Streamtape from Media Preview (replicates directly from Catbox.moe).`;
+                logSystemError('upload', warning, { filename, streamtapeError: dualRes.streamtape_error, catboxUrl: backupUrl }, `/api/admin/subjects/${id}/media`);
+              }
+            } else {
               // Local fallback for video
               const ext = path.extname(filename).toLowerCase();
               const newFilename = generateFilename(filename, 'video-');
               const videoPath = path.join(config.UPLOADS_DIR, 'videos', newFilename);
               
-              // Ensure videos directory exists
               const videosDir = path.join(config.UPLOADS_DIR, 'videos');
               if (!fs.existsSync(videosDir)) {
                 fs.mkdirSync(videosDir, { recursive: true });
@@ -784,6 +1150,10 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
               
               await fs.promises.writeFile(videoPath, buffer);
               originalUrl = `/uploads/videos/${newFilename}`;
+              localPath = originalUrl;
+              storageProvider = 'local';
+              streamtapeStatus = 'none';
+              catboxStatus = 'none';
               
               // Generate video thumbnail/poster
               const { generateVideoPoster } = require('../utils/thumbs');
@@ -802,19 +1172,20 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
           );
           const sortOrder = (maxOrder?.max_order || 0) + 1 + fileCount;
           
-          // Insert into database
+          // Insert into database with local_path and provider status tracking
           const result = await dbRun(
-            `INSERT INTO media (subject_id, type, original_url, thumb_url, caption, sort_order, storage_provider, external_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-            [id, type, originalUrl, thumbUrl, '', sortOrder, storageProvider, externalId]
+            `INSERT INTO media (subject_id, type, original_url, backup_url, streamtape_id, catbox_id, streamtape_url, thumb_url, caption, sort_order, storage_provider, external_id, file_size, local_path, streamtape_status, catbox_status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+            [id, type, originalUrl, backupUrl, streamtapeId, catboxId, streamtapeUrl, thumbUrl, '', sortOrder, storageProvider, externalId, fileSize, localPath || '', streamtapeStatus || '', catboxStatus || '']
           );
           
           const media = await dbGet('SELECT * FROM media WHERE id = ?', [result.lastID]);
-          files.push({ success: true, media });
+          files.push({ success: true, media, warning });
           
         } catch (err) {
           console.error('Media processing error:', err);
-          files.push({ error: `Failed to process: ${filename}` });
+          logSystemError('upload', `Media processing error for "${filename}": ${err.message}`, { filename, error: err.message, stack: err.stack }, `/api/admin/subjects/${id}/media`);
+          files.push({ error: `Failed to process "${filename}": ${err.message}` });
         }
         
         fileCount++;
@@ -841,9 +1212,21 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
         if (mediaIds.length > 0) {
           aiWorker.queueTwoStageUploadCheck(id, mediaIds);
         }
+
+        if (successes.length === 0 && errors.length > 0) {
+          const isRateLimited = errors.some(e => e.isRateLimit || e.statusCode === 429);
+          return res.status(isRateLimited ? 429 : 400).json({
+            error: errors[0].error,
+            rate_limited: isRateLimited,
+            errors,
+            uploaded: [],
+            total: 0
+          });
+        }
         
         res.json({
-          uploaded: successes.map(f => f.media),
+          uploaded: successes.map(f => ({ ...f.media, warning: f.warning })),
+          warnings: successes.filter(f => f.warning).map(f => f.warning),
           errors,
           total: successes.length,
         });
@@ -870,7 +1253,7 @@ router.get('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
   }
 
   const media = await dbAll(
-    'SELECT * FROM media WHERE subject_id = ? ORDER BY sort_order ASC, created_at DESC LIMIT ? OFFSET ?',
+    'SELECT * FROM media WHERE subject_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
     [id, parseInt(limit), offset]
   );
 
@@ -885,6 +1268,60 @@ router.get('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
       pages: Math.ceil(total / limit),
     },
   });
+}));
+
+// POST /api/admin/media/bulk-delete - Bulk delete media
+router.post('/media/bulk-delete', adminAuth, asyncHandler(async (req, res) => {
+  const { ids } = req.body;
+
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return res.status(400).json({ error: 'ids must be a non-empty array' });
+  }
+
+  // Get media files to delete from disk
+  const placeholders = ids.map(() => '?').join(',');
+  const mediaItems = await dbAll(`SELECT * FROM media WHERE id IN (${placeholders})`, ids);
+
+  // Delete files from remote cloud storages (ImgLink/Catbox) and local disk
+  for (const item of mediaItems) {
+    try {
+      await cloudStorage.deleteMediaItem(item);
+    } catch (e) {
+      console.error('Error deleting file:', e);
+    }
+  }
+
+  // Delete from database
+  const result = await dbRun(`DELETE FROM media WHERE id IN (${placeholders})`, ids);
+
+  res.json({ message: 'Media deleted successfully', affected: result.changes });
+}));
+
+// PATCH /api/admin/media/bulk-move - Bulk move media to subject
+router.patch('/media/bulk-move', adminAuth, asyncHandler(async (req, res) => {
+  const { ids, subject_id } = req.body;
+
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return res.status(400).json({ error: 'ids must be a non-empty array' });
+  }
+
+  if (!subject_id) {
+    return res.status(400).json({ error: 'subject_id is required' });
+  }
+
+  // Verify subject exists
+  const subject = await dbGet('SELECT id FROM subjects WHERE id = ?', [subject_id]);
+  if (!subject) {
+    return res.status(404).json({ error: 'Subject not found' });
+  }
+
+  const placeholders = ids.map(() => '?').join(',');
+  const result = await dbRun(
+    `UPDATE media SET subject_id = ? WHERE id IN (${placeholders})`,
+    [subject_id, ...ids]
+  );
+
+  res.json({ message: 'Media moved successfully', affected: result.changes });
 }));
 
 // Update media caption
@@ -926,6 +1363,192 @@ router.delete('/media/:id', adminAuth, asyncHandler(async (req, res) => {
   }
 
   res.json({ message, cloud_deleted: delResult ? delResult.cloud_deleted : true });
+}));
+
+// Retry upload for a failed cloud video provider (replicates directly from Catbox.moe to Streamtape in cloud mode)
+router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { provider = 'streamtape' } = req.body || {};
+
+  const media = await dbGet('SELECT * FROM media WHERE id = ?', [id]);
+  if (!media) {
+    return res.status(404).json({ success: false, error: 'Media item not found' });
+  }
+
+  if (media.type !== 'video') {
+    return res.status(400).json({ success: false, error: 'Retry upload is only supported for video media' });
+  }
+
+  const settings = await aiService.getAISettings();
+  const useCloud = settings.storage_provider === 'cloud';
+  const subject = await dbGet('SELECT id, name FROM subjects WHERE id = ?', [media.subject_id]);
+  const subjectName = subject?.name || '';
+
+  const catboxDirect = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
+  let filename = (catboxDirect ? catboxDirect.split('/').pop() : null) || 'video.mp4';
+
+  // In cloud mode, never rely on local copies: only replicate Catbox.moe -> Streamtape
+  if (useCloud) {
+    if (provider === 'catbox') {
+      return res.status(400).json({
+        success: false,
+        error: 'Cannot replicate to Catbox.moe from Streamtape when cloud storage is enabled. Please re-upload the video.'
+      });
+    }
+
+    if (!catboxDirect || !/^https?:\/\//i.test(catboxDirect)) {
+      return res.status(400).json({
+        success: false,
+        error: 'No Catbox.moe file URL found to replicate to Streamtape. Please upload the video again.'
+      });
+    }
+  }
+
+  // In local storage mode only, allow reading local disk copy if present
+  let localBuffer = null;
+  if (!useCloud) {
+    const fs = require('fs');
+    const path = require('path');
+    const config = require('../config');
+    const candidatePaths = [
+      media.local_path,
+      media.original_url && media.original_url.startsWith('/uploads/') ? media.original_url : null
+    ].filter(Boolean);
+
+    for (const cand of candidatePaths) {
+      const cleanCand = cand.replace(/^\//, '');
+      const absPath = path.isAbsolute(cand) ? cand : path.join(config.UPLOADS_DIR, '..', cleanCand);
+      if (fs.existsSync(absPath)) {
+        try {
+          localBuffer = await fs.promises.readFile(absPath);
+          filename = path.basename(absPath);
+          break;
+        } catch (err) {
+          console.warn('[retry-upload] Error reading local path:', absPath, err.message);
+        }
+      }
+    }
+
+    if (!localBuffer && !catboxDirect) {
+      return res.status(400).json({
+        success: false,
+        error: 'Original video file is no longer available to re-upload. Please upload the file again.'
+      });
+    }
+  }
+
+  const results = {};
+  let newStreamtapeId = media.streamtape_id || '';
+  let newStreamtapeUrl = media.streamtape_url || '';
+  let newCatboxId = media.catbox_id || '';
+  let newBackupUrl = media.backup_url || '';
+  let newThumbUrl = media.thumb_url || '';
+  let stStatus = media.streamtape_status || (media.streamtape_id ? 'ready' : 'failed');
+  let cbStatus = media.catbox_status || (media.catbox_id ? 'ready' : 'failed');
+
+  // Retry Streamtape: replicate directly from Catbox.moe URL when available (no local copy)
+  if (provider === 'streamtape' || provider === 'all') {
+    try {
+      const stRes = catboxDirect
+        ? await cloudStorage.replicateCatboxToStreamtape(catboxDirect, filename)
+        : await cloudStorage.uploadVideoToStreamtape(localBuffer, filename, 'video/mp4', null, null, 3);
+
+      if (stRes && stRes.id) {
+        newStreamtapeId = stRes.id;
+        newStreamtapeUrl = stRes.embed_url;
+        stStatus = 'ready';
+        results.streamtape = { success: true, url: stRes.embed_url, method: stRes.method || 'direct' };
+      }
+    } catch (stErr) {
+      stStatus = 'failed';
+      results.streamtape = { success: false, error: stErr.message };
+      logSystemError('upload', `Streamtape retry from Catbox failed for media #${id}: ${stErr.message}`, { mediaId: id, catboxDirect }, `/api/admin/media/${id}/retry-upload`);
+    }
+  }
+
+  // Retry Catbox only allowed when localBuffer exists (non-cloud mode)
+  if ((provider === 'catbox' || provider === 'all') && localBuffer) {
+    try {
+      const cbRes = await cloudStorage.uploadVideoToCatbox(localBuffer, filename, null, 3);
+      if (cbRes && cbRes.url) {
+        newCatboxId = cbRes.filename;
+        newBackupUrl = cbRes.url;
+        cbStatus = 'ready';
+        results.catbox = { success: true, url: cbRes.url };
+      }
+    } catch (cbErr) {
+      cbStatus = 'failed';
+      results.catbox = { success: false, error: cbErr.message };
+    }
+  }
+
+  // Ensure cloud poster exists if missing (only if we already have an in-memory buffer or fetch Catbox in memory)
+  if (!newThumbUrl && (localBuffer || catboxDirect)) {
+    try {
+      let thumbBuf = localBuffer;
+      if (!thumbBuf && catboxDirect) {
+        const resp = await fetch(catboxDirect);
+        if (resp.ok) thumbBuf = Buffer.from(await resp.arrayBuffer());
+      }
+      if (thumbBuf && thumbBuf.length > 0) {
+        newThumbUrl = await cloudStorage.extractAndUploadVideoPoster(thumbBuf, filename, subjectName);
+      }
+    } catch (_) {}
+  }
+
+  // Resolve original_url
+  let originalUrl = media.original_url;
+  if (stStatus === 'ready' && newStreamtapeUrl) {
+    originalUrl = newStreamtapeUrl;
+  } else if (cbStatus === 'ready' && newBackupUrl) {
+    originalUrl = newBackupUrl;
+  }
+
+  // Resolve storage_provider
+  let storageProvider = 'failed';
+  if (stStatus === 'ready' && cbStatus === 'ready') {
+    storageProvider = 'streamtape+catbox';
+  } else if (stStatus === 'ready') {
+    storageProvider = 'streamtape';
+  } else if (cbStatus === 'ready') {
+    storageProvider = 'catbox';
+  }
+
+  await dbRun(
+    `UPDATE media 
+     SET original_url = ?, backup_url = ?, streamtape_id = ?, catbox_id = ?, 
+         streamtape_url = ?, thumb_url = ?, storage_provider = ?, 
+         streamtape_status = ?, catbox_status = ?
+     WHERE id = ?`,
+    [originalUrl, newBackupUrl, newStreamtapeId, newCatboxId, newStreamtapeUrl, newThumbUrl, storageProvider, stStatus, cbStatus, id]
+  );
+
+  const updatedMedia = await dbGet('SELECT * FROM media WHERE id = ?', [id]);
+
+  const anySuccess = (provider === 'streamtape' && results.streamtape?.success) ||
+                     (provider === 'catbox' && results.catbox?.success) ||
+                     (provider === 'all' && (results.streamtape?.success || results.catbox?.success));
+
+  if (anySuccess) {
+    const successNames = [];
+    if (results.streamtape?.success) successNames.push('Streamtape');
+    if (results.catbox?.success) successNames.push('Catbox.moe');
+
+    res.json({
+      success: true,
+      message: `Upload succeeded for ${successNames.join(' & ')}!`,
+      media: updatedMedia,
+      results
+    });
+  } else {
+    const errorMsg = results.streamtape?.error || results.catbox?.error || 'Retry upload failed after 3 attempts';
+    res.status(502).json({
+      success: false,
+      error: `Retry failed after 3 attempts: ${errorMsg}`,
+      media: updatedMedia,
+      results
+    });
+  }
 }));
 
 // Reorder media (bulk update sort_order)
@@ -1083,60 +1706,6 @@ router.get('/media', adminAuth, asyncHandler(async (req, res) => {
       pages: totalPages,
     },
   });
-}));
-
-// POST /api/admin/media/bulk-delete - Bulk delete media
-router.post('/media/bulk-delete', adminAuth, asyncHandler(async (req, res) => {
-  const { ids } = req.body;
-
-  if (!Array.isArray(ids) || ids.length === 0) {
-    return res.status(400).json({ error: 'ids must be a non-empty array' });
-  }
-
-  // Get media files to delete from disk
-  const placeholders = ids.map(() => '?').join(',');
-  const mediaItems = await dbAll(`SELECT * FROM media WHERE id IN (${placeholders})`, ids);
-
-  // Delete files from remote cloud storages (ImgLink/Catbox) and local disk
-  for (const item of mediaItems) {
-    try {
-      await cloudStorage.deleteMediaItem(item);
-    } catch (e) {
-      console.error('Error deleting file:', e);
-    }
-  }
-
-  // Delete from database
-  const result = await dbRun(`DELETE FROM media WHERE id IN (${placeholders})`, ids);
-
-  res.json({ message: 'Media deleted successfully', affected: result.changes });
-}));
-
-// PATCH /api/admin/media/bulk-move - Bulk move media to subject
-router.patch('/media/bulk-move', adminAuth, asyncHandler(async (req, res) => {
-  const { ids, subject_id } = req.body;
-
-  if (!Array.isArray(ids) || ids.length === 0) {
-    return res.status(400).json({ error: 'ids must be a non-empty array' });
-  }
-
-  if (!subject_id) {
-    return res.status(400).json({ error: 'subject_id is required' });
-  }
-
-  // Verify subject exists
-  const subject = await dbGet('SELECT id FROM subjects WHERE id = ?', [subject_id]);
-  if (!subject) {
-    return res.status(404).json({ error: 'Subject not found' });
-  }
-
-  const placeholders = ids.map(() => '?').join(',');
-  const result = await dbRun(
-    `UPDATE media SET subject_id = ? WHERE id IN (${placeholders})`,
-    [subject_id, ...ids]
-  );
-
-  res.json({ message: 'Media moved successfully', affected: result.changes });
 }));
 
 // ─── Bulk Actions ─────────────────────────────────────────
@@ -1643,6 +2212,16 @@ router.post('/ai/test-llm', adminAuth, asyncHandler(async (req, res) => {
   if (apiKey && apiKey.trim().length > 0) {
     headers['Authorization'] = `Bearer ${apiKey.trim()}`;
   }
+  if (testUrl.includes('openrouter.ai')) {
+    headers['HTTP-Referer'] = 'http://localhost:3000';
+    headers['X-Title'] = 'MediaShare';
+  }
+
+  const isNvidia = testUrl.includes('nvidia.com');
+  const isReasoning = model.toLowerCase().includes('reasoning') ||
+                      model.toLowerCase().includes('step-5') ||
+                      model.toLowerCase().includes('deepseek-r1') ||
+                      model.toLowerCase().includes('qwq');
 
   try {
     const payload = {
@@ -1650,11 +2229,15 @@ router.post('/ai/test-llm', adminAuth, asyncHandler(async (req, res) => {
       messages: [
         { role: 'user', content: 'Respond with the single word "OK" to verify API connection.' }
       ],
-      max_tokens: 10
+      max_tokens: isReasoning || isNvidia ? 500 : 50
     };
 
+    if (isNvidia && isReasoning) {
+      payload.chat_template_kwargs = { enable_thinking: false };
+    }
+
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    const timeout = setTimeout(() => controller.abort(), 20000); // 20s timeout
 
     const resp = await fetch(testUrl, {
       method: 'POST',
@@ -1666,16 +2249,22 @@ router.post('/ai/test-llm', adminAuth, asyncHandler(async (req, res) => {
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
+      const errMsg = `LLM responded with HTTP ${resp.status} ${resp.statusText}: ${errText.slice(0, 250)}`;
+      logSystemError('llm', errMsg, { status: resp.status, endpoint: testUrl }, req.originalUrl || req.path);
       return res.status(400).json({
         success: false,
-        error: `LLM responded with HTTP ${resp.status} ${resp.statusText}: ${errText.slice(0, 200)}`
+        error: errMsg
       });
     }
 
     const json = await resp.json();
-    const reply = json.choices?.[0]?.message?.content || 'Connected successfully!';
-    res.json({ success: true, message: `Connected to LLM successfully! Model reply: "${reply.trim()}"` });
+    const reply = json.choices?.[0]?.message?.content ||
+                  json.choices?.[0]?.message?.reasoning_content ||
+                  json.choices?.[0]?.text ||
+                  'Connected successfully!';
+    res.json({ success: true, message: `Connected to LLM successfully! Model reply: "${String(reply).trim().slice(0, 150)}"` });
   } catch (err) {
+    logSystemError('llm', `Failed to connect to LLM at ${testUrl}: ${err.message}`, { error: err.message, testUrl }, req.originalUrl || req.path);
     res.status(500).json({
       success: false,
       error: `Failed to connect to LLM at ${testUrl}: ${err.message}`
@@ -1737,6 +2326,7 @@ router.post('/ai/test-face', adminAuth, asyncHandler(async (req, res) => {
       message: `Face API reached (HTTP ${resp.status} ${resp.statusText})`
     });
   } catch (err) {
+    logSystemError('face_api', `Could not reach Face API at ${endpoint}: ${err.message}`, { error: err.message, endpoint }, req.originalUrl || req.path);
     res.status(500).json({
       success: false,
       error: `Could not reach Face API at ${endpoint}: ${err.message}`
@@ -1762,11 +2352,15 @@ router.post('/ai/analyze-avatar', adminAuth, asyncHandler(async (req, res) => {
     const analysis = await aiService.analyzeAvatarWithLLM(avatarUrl);
     res.json({
       success: true,
+      from_llm: analysis.from_llm !== false,
+      model_used: analysis.model_used || null,
+      warning: analysis.warning || null,
       avatar_url: avatarUrl,
       data: analysis
     });
   } catch (err) {
     console.error('Avatar analysis error:', err);
+    logSystemError('llm', `Avatar analysis failed: ${err.message}`, { error: err.message, stack: err.stack, avatarUrl }, req.originalUrl || req.path);
     res.status(500).json({
       success: false,
       error: err.message || 'Failed to analyze avatar with LLM'
@@ -1836,6 +2430,15 @@ router.post('/ai/test-catbox', adminAuth, asyncHandler(async (req, res) => {
   res.json(result);
 }));
 
+// POST /api/admin/ai/test-streamtape - Test Streamtape credentials
+router.post('/ai/test-streamtape', adminAuth, asyncHandler(async (req, res) => {
+  const settings = await aiService.getAISettings();
+  const login = req.body.login !== undefined ? req.body.login : settings.streamtape_login;
+  const key = req.body.key !== undefined ? req.body.key : settings.streamtape_key;
+  const result = await cloudStorage.testStreamtapeConnection(login, key);
+  res.json(result);
+}));
+
 // POST /api/admin/ai/test-supabase - Test Supabase connection
 router.post('/ai/test-supabase', adminAuth, asyncHandler(async (req, res) => {
   const settings = await aiService.getAISettings();
@@ -1886,11 +2489,14 @@ router.get('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
     card_aspect_ratio: 'portrait',
     show_trending_banner: 1,
     accent_color: '#e1306c',
-    footer_text: '© 2026 MediaShare'
+    footer_text: '© 2026 MediaShare',
+    redirect_links: []
   };
+  const merged = row ? { ...defaults, ...row } : defaults;
+  merged.redirect_links = sanitizeRedirectLinks(row?.redirect_links);
   res.json({
     success: true,
-    settings: row ? { ...defaults, ...row } : defaults
+    settings: merged
   });
 }));
 
@@ -1906,7 +2512,8 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
     card_aspect_ratio,
     show_trending_banner,
     accent_color,
-    footer_text
+    footer_text,
+    redirect_links
   } = req.body;
 
   const current = await dbGet('SELECT * FROM ui_settings WHERE id = 1');
@@ -1921,6 +2528,9 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
   const newShowTrending = show_trending_banner !== undefined ? (show_trending_banner ? 1 : 0) : (current?.show_trending_banner ?? 1);
   const newAccentColor = accent_color !== undefined ? String(accent_color).trim() : (current?.accent_color || '#e1306c');
   const newFooterText = footer_text !== undefined ? String(footer_text).trim() || '© 2026 MediaShare' : (current?.footer_text || '© 2026 MediaShare');
+  const newRedirectLinks = redirect_links !== undefined
+    ? sanitizeRedirectLinks(redirect_links)
+    : sanitizeRedirectLinks(current?.redirect_links);
 
   await dbRun(`
     UPDATE ui_settings SET
@@ -1934,6 +2544,7 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
       show_trending_banner = ?,
       accent_color = ?,
       footer_text = ?,
+      redirect_links = ?,
       updated_at = CURRENT_TIMESTAMP
     WHERE id = 1
   `, [
@@ -1946,10 +2557,14 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
     newCardAspect,
     newShowTrending,
     newAccentColor,
-    newFooterText
+    newFooterText,
+    JSON.stringify(newRedirectLinks)
   ]);
 
   const updated = await dbGet('SELECT * FROM ui_settings WHERE id = 1');
+  if (updated) {
+    updated.redirect_links = sanitizeRedirectLinks(updated.redirect_links);
+  }
   res.json({
     success: true,
     message: 'UI Settings updated successfully',
@@ -1957,11 +2572,23 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
   });
 }));
 
+// POST /api/admin/ui-settings/redirect-icon - Upload custom icon for a navbar redirect link
+router.post('/ui-settings/redirect-icon', adminAuth, asyncHandler(async (req, res) => {
+  const iconUrl = await handleAvatarUpload(req, 'RedirectIcons', { preserveTransparency: true });
+  if (!iconUrl) {
+    return res.status(400).json({ error: 'Redirect icon image file is required' });
+  }
+  res.json({
+    success: true,
+    icon_url: iconUrl
+  });
+}));
+
 // POST /api/admin/ui-settings/icon - Upload App Icon
 router.post('/ui-settings/icon', adminAuth, asyncHandler(async (req, res) => {
   let iconUrl = '';
   if (req.headers['content-type'] && req.headers['content-type'].includes('multipart/form-data')) {
-    iconUrl = await handleAvatarUpload(req);
+    iconUrl = await handleAvatarUpload(req, 'AppIcons', { preserveTransparency: true });
   } else if (req.body && req.body.icon_url) {
     iconUrl = req.body.icon_url;
   }
@@ -1987,6 +2614,208 @@ router.post('/ui-settings/reset-icon', adminAuth, asyncHandler(async (req, res) 
     message: 'App icon reset to default successfully',
     app_icon_url: ''
   });
+}));
+
+// ─── Traffic Analytics Endpoints ──────────────────────────────
+
+// GET /api/admin/traffic/summary - Overall stats
+router.get('/traffic/summary', adminAuth, asyncHandler(async (req, res) => {
+  const { period, subject_id, country, ip } = req.query;
+  const summary = await trafficAnalytics.getTrafficSummary({
+    period: period || '7d',
+    subjectId: subject_id ? Number(subject_id) : null,
+    country: country || null,
+    ip: ip || null
+  });
+  res.json({ success: true, summary });
+}));
+
+// GET /api/admin/traffic/countries - Country traffic distribution
+router.get('/traffic/countries', adminAuth, asyncHandler(async (req, res) => {
+  const { period, subject_id } = req.query;
+  const countries = await trafficAnalytics.getCountryDistribution({
+    period: period || '7d',
+    subjectId: subject_id ? Number(subject_id) : null
+  });
+  res.json({ success: true, countries });
+}));
+
+// GET /api/admin/traffic/referrers - Referral websites traffic distribution
+router.get('/traffic/referrers', adminAuth, asyncHandler(async (req, res) => {
+  const { period, subject_id } = req.query;
+  const referrers = await trafficAnalytics.getReferrerDistribution({
+    period: period || '7d',
+    subjectId: subject_id ? Number(subject_id) : null
+  });
+  res.json({ success: true, referrers });
+}));
+
+// GET /api/admin/traffic/profiles - Per-profile views & country bifurcation
+router.get('/traffic/profiles', adminAuth, asyncHandler(async (req, res) => {
+  const { period, country } = req.query;
+  const profiles = await trafficAnalytics.getProfileBifurcation({
+    period: period || '7d',
+    country: country || null
+  });
+  res.json({ success: true, profiles });
+}));
+
+// GET /api/admin/traffic/logs - Paginated visitor logs
+router.get('/traffic/logs', adminAuth, asyncHandler(async (req, res) => {
+  const { page, limit, subject_id, country, ip, referrer, search, period } = req.query;
+  const data = await trafficAnalytics.getTrafficLogs({
+    page: page ? Number(page) : 1,
+    limit: limit ? Number(limit) : 25,
+    subjectId: subject_id ? Number(subject_id) : null,
+    country: country || null,
+    ip: ip || null,
+    referrer: referrer || null,
+    search: search || null,
+    period: period || 'all'
+  });
+  res.json({ success: true, ...data });
+}));
+
+// ─── Remote Upload Scheduler Pairing Endpoints ─────────────────
+
+async function buildSchedulerRulesPayload() {
+  const readiness = await cloudStorage.getCloudAuthReadiness();
+  return {
+    storage_provider: readiness.storage_provider,
+    authenticated_ready: readiness.authenticated_ready,
+    providers: readiness.providers,
+    missing_credentials: readiness.missing_credentials,
+    imglink: {
+      hourly_limit: 100,
+      recommended_safe_limit: 85,
+      anonymous_allowed: false
+    },
+    limits: {
+      max_avatar_bytes: 10 * 1024 * 1024,
+      max_media_bytes: 100 * 1024 * 1024,
+      max_name_length: 100,
+      max_bio_length: 500
+    },
+    allowed_types: {
+      images: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp', '.tiff'],
+      videos: ['.mp4', '.webm', '.mov']
+    }
+  };
+}
+
+// GET /api/admin/scheduler-pair/settings - Read remote scheduler pairing configuration
+router.get('/scheduler-pair/settings', adminAuth, asyncHandler(async (req, res) => {
+  const row = await dbGet(
+    'SELECT scheduler_pair_enabled, scheduler_pair_password_hash, scheduler_last_connected_at FROM ai_settings WHERE id = 1'
+  );
+  const rules = await buildSchedulerRulesPayload();
+  const host = req.get('host');
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const serverUrl = host ? `${proto}://${host}` : config.BASE_URL;
+
+  res.json({
+    success: true,
+    settings: {
+      enabled: Boolean(row?.scheduler_pair_enabled),
+      has_password: Boolean(row?.scheduler_pair_password_hash && row.scheduler_pair_password_hash.length > 0),
+      last_connected_at: row?.scheduler_last_connected_at || null,
+      server_url: serverUrl
+    },
+    rules
+  });
+}));
+
+// POST /api/admin/scheduler-pair/settings - Update remote scheduler pairing configuration
+router.post('/scheduler-pair/settings', adminAuth, asyncHandler(async (req, res) => {
+  const { enabled, password } = req.body || {};
+  const row = await dbGet(
+    'SELECT scheduler_pair_enabled, scheduler_pair_password_hash, scheduler_last_connected_at FROM ai_settings WHERE id = 1'
+  );
+
+  const nextEnabled = enabled !== undefined ? (enabled ? 1 : 0) : (row?.scheduler_pair_enabled ? 1 : 0);
+  let nextHash = row?.scheduler_pair_password_hash || '';
+
+  if (typeof password === 'string' && password.trim().length > 0) {
+    if (password.trim().length < 6) {
+      return res.status(400).json({ error: 'Connection password must be at least 6 characters long.' });
+    }
+    nextHash = await bcrypt.hash(password.trim(), 10);
+  }
+
+  if (nextEnabled === 1 && !nextHash) {
+    return res.status(400).json({ error: 'Please set a connection password before enabling remote scheduler access.' });
+  }
+
+  await dbRun(
+    `UPDATE ai_settings SET
+      scheduler_pair_enabled = ?,
+      scheduler_pair_password_hash = ?,
+      updated_at = CURRENT_TIMESTAMP
+     WHERE id = 1`,
+    [nextEnabled, nextHash]
+  );
+
+  const rules = await buildSchedulerRulesPayload();
+  res.json({
+    success: true,
+    message: 'Remote scheduler pairing settings saved.',
+    settings: {
+      enabled: Boolean(nextEnabled),
+      has_password: Boolean(nextHash),
+      last_connected_at: row?.scheduler_last_connected_at || null
+    },
+    rules
+  });
+}));
+
+// POST /api/admin/scheduler-pair/login - Authenticate standalone scheduler using pairing password
+router.post('/scheduler-pair/login', asyncHandler(async (req, res) => {
+  const { password } = req.body || {};
+  if (!password || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Connection password is required.' });
+  }
+
+  const row = await dbGet(
+    'SELECT scheduler_pair_enabled, scheduler_pair_password_hash FROM ai_settings WHERE id = 1'
+  );
+
+  if (!row || !row.scheduler_pair_enabled) {
+    return res.status(403).json({ error: 'Remote scheduler pairing is disabled on this Content Share server.' });
+  }
+
+  if (!row.scheduler_pair_password_hash) {
+    return res.status(403).json({ error: 'Remote scheduler pairing password has not been configured.' });
+  }
+
+  const valid = await bcrypt.compare(password.trim(), row.scheduler_pair_password_hash);
+  if (!valid) {
+    return res.status(401).json({ error: 'Invalid scheduler connection password.' });
+  }
+
+  await dbRun('UPDATE ai_settings SET scheduler_last_connected_at = CURRENT_TIMESTAMP WHERE id = 1');
+
+  const token = jwt.sign(
+    { id: 0, username: 'remote-scheduler', role: 'scheduler' },
+    config.ADMIN_JWT_SECRET,
+    { expiresIn: '24h' }
+  );
+
+  const rules = await buildSchedulerRulesPayload();
+  res.json({
+    success: true,
+    token,
+    expiresIn: '24h',
+    rules
+  });
+}));
+
+// GET /api/admin/scheduler-pair/rules - Fetch live storage rules & credential readiness
+router.get('/scheduler-pair/rules', adminAuth, asyncHandler(async (req, res) => {
+  if (req.admin && req.admin.role === 'scheduler') {
+    await dbRun('UPDATE ai_settings SET scheduler_last_connected_at = CURRENT_TIMESTAMP WHERE id = 1').catch(() => {});
+  }
+  const rules = await buildSchedulerRulesPayload();
+  res.json({ success: true, pair_enabled: true, rules });
 }));
 
 module.exports = router;

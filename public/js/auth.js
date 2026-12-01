@@ -168,24 +168,54 @@ const Auth = {
   },
   
   /**
-   * Generate initials avatar URL (gravatar-style)
+   * Generate initials avatar URL (gravatar-style) for users or anonymous viewers
    */
-  getInitialsAvatar(name) {
-    const initials = name.slice(0, 2).toUpperCase();
-    const colors = ['e1306c', '553c9a', '2563eb', '059669', 'd97706'];
-    const colorIndex = name.charCodeAt(0) % colors.length;
-    const color = colors[colorIndex];
-    
-    // Simple colored background with initials (no external service)
-    return `data:image/svg+xml,${encodeURIComponent(`
-      <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
-        <rect width="40" height="40" rx="20" fill="#${color}"/>
-        <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" 
-              fill="white" font-family="Inter, sans-serif" font-size="14" font-weight="600">
-          ${initials}
-        </text>
-      </svg>
-    `)}`;
+  getInitialsAvatar(name, size = 64) {
+    const cleanName = (name || 'Viewer').trim();
+    const parts = cleanName.split(/\s+/).filter(Boolean);
+    let initials = '';
+    if (parts.length >= 2) {
+      initials = (parts[0][0] + parts[1][0]).toUpperCase();
+    } else if (cleanName.length > 0) {
+      initials = cleanName.slice(0, 1).toUpperCase();
+    } else {
+      initials = 'V';
+    }
+
+    let hash = 0;
+    for (let i = 0; i < cleanName.length; i++) {
+      hash = cleanName.charCodeAt(i) + ((hash << 5) - hash);
+    }
+
+    const colors = [
+      ['#6366f1', '#4f46e5'],
+      ['#ec4899', '#db2777'],
+      ['#3b82f6', '#2563eb'],
+      ['#10b981', '#059669'],
+      ['#f59e0b', '#d97706'],
+      ['#8b5cf6', '#7c3aed'],
+      ['#06b6d4', '#0891b2'],
+      ['#f43f5e', '#e11d48'],
+      ['#14b8a6', '#0d9488'],
+      ['#a855f7', '#9333ea'],
+    ];
+
+    const pair = colors[Math.abs(hash) % colors.length];
+    const gradId = 'g_' + (Math.abs(hash) % colors.length);
+    const fontSize = initials.length > 1 ? Math.round(size * 0.42) : Math.round(size * 0.48);
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+      <defs>
+        <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="${pair[0]}"/>
+          <stop offset="100%" stop-color="${pair[1]}"/>
+        </linearGradient>
+      </defs>
+      <circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="url(#${gradId})"/>
+      <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="${fontSize}" font-weight="700">${initials}</text>
+    </svg>`;
+
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
   },
   
   /**

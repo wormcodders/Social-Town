@@ -28,6 +28,8 @@ async function getAISettings() {
         auto_check_enabled: row.auto_check_enabled ?? 1,
         imglink_api_key: row.imglink_api_key || config.IMGLINK_API_KEY || '',
         catbox_userhash: row.catbox_userhash || config.CATBOX_USERHASH || '',
+        streamtape_login: row.streamtape_login || config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
+        streamtape_key: row.streamtape_key || config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
         storage_provider: row.storage_provider || defaultStorageProvider,
         supabase_connection_string: row.supabase_connection_string || envSupabase,
         database_provider: row.database_provider || defaultDbProvider
@@ -51,6 +53,8 @@ async function getAISettings() {
     auto_check_enabled: 1,
     imglink_api_key: config.IMGLINK_API_KEY || '',
     catbox_userhash: config.CATBOX_USERHASH || '',
+    streamtape_login: config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
+    streamtape_key: config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
     storage_provider: defaultStorageProvider,
     supabase_connection_string: envSupabase,
     database_provider: defaultDbProvider
@@ -74,6 +78,8 @@ async function updateAISettings(settings) {
     auto_check_enabled: settings.auto_check_enabled !== undefined ? (settings.auto_check_enabled ? 1 : 0) : current.auto_check_enabled,
     imglink_api_key: settings.imglink_api_key !== undefined ? settings.imglink_api_key : current.imglink_api_key,
     catbox_userhash: settings.catbox_userhash !== undefined ? settings.catbox_userhash : current.catbox_userhash,
+    streamtape_login: settings.streamtape_login !== undefined ? settings.streamtape_login : current.streamtape_login,
+    streamtape_key: settings.streamtape_key !== undefined ? settings.streamtape_key : current.streamtape_key,
     storage_provider: settings.storage_provider ?? current.storage_provider,
     supabase_connection_string: settings.supabase_connection_string !== undefined ? settings.supabase_connection_string : current.supabase_connection_string,
     database_provider: settings.database_provider ?? current.database_provider
@@ -92,6 +98,8 @@ async function updateAISettings(settings) {
       auto_check_enabled = ?,
       imglink_api_key = ?,
       catbox_userhash = ?,
+      streamtape_login = ?,
+      streamtape_key = ?,
       storage_provider = ?,
       supabase_connection_string = ?,
       database_provider = ?,
@@ -109,6 +117,8 @@ async function updateAISettings(settings) {
       updated.auto_check_enabled,
       updated.imglink_api_key,
       updated.catbox_userhash,
+      updated.streamtape_login,
+      updated.streamtape_key,
       updated.storage_provider,
       updated.supabase_connection_string,
       updated.database_provider
@@ -132,6 +142,8 @@ async function updateAISettings(settings) {
           auto_check_enabled = ?,
           imglink_api_key = ?,
           catbox_userhash = ?,
+          streamtape_login = ?,
+          streamtape_key = ?,
           storage_provider = ?,
           supabase_connection_string = ?,
           database_provider = ?,
@@ -149,6 +161,8 @@ async function updateAISettings(settings) {
           updated.auto_check_enabled,
           updated.imglink_api_key,
           updated.catbox_userhash,
+          updated.streamtape_login,
+          updated.streamtape_key,
           updated.storage_provider,
           updated.supabase_connection_string,
           updated.database_provider
@@ -194,6 +208,13 @@ function resolveFilePath(urlOrPath) {
     if (fs.existsSync(fullPath)) return fullPath;
   }
 
+  // Check in public/uploads and public/
+  const inPublicUploads = path.join(config.ROOT_DIR, 'public', 'uploads', relPath.replace(/^uploads\//, ''));
+  if (fs.existsSync(inPublicUploads)) return inPublicUploads;
+
+  const inPublic = path.join(config.ROOT_DIR, 'public', relPath);
+  if (fs.existsSync(inPublic)) return inPublic;
+
   // Fallback checks
   const directPath = path.join(config.ROOT_DIR, relPath);
   if (fs.existsSync(directPath)) return directPath;
@@ -204,6 +225,9 @@ function resolveFilePath(urlOrPath) {
   const inAvatars = path.join(config.UPLOAD_DIR, 'avatars', path.basename(urlOrPath));
   if (fs.existsSync(inAvatars)) return inAvatars;
 
+  const inPublicAvatars = path.join(config.ROOT_DIR, 'public', 'uploads', 'avatars', path.basename(urlOrPath));
+  if (fs.existsSync(inPublicAvatars)) return inPublicAvatars;
+
   return null;
 }
 
@@ -212,6 +236,11 @@ function resolveFilePath(urlOrPath) {
  */
 async function imageInputToDataUrl(urlOrPath) {
   if (!urlOrPath) return null;
+
+  // Handle existing base64 Data URL
+  if (typeof urlOrPath === 'string' && urlOrPath.startsWith('data:')) {
+    return urlOrPath;
+  }
 
   // Handle remote HTTP/HTTPS image URL (e.g. from imglink.cc)
   if (typeof urlOrPath === 'string' && (urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://'))) {
@@ -243,7 +272,30 @@ async function imageInputToDataUrl(urlOrPath) {
   };
   const mimeType = mimeTypes[ext] || 'image/jpeg';
   const buffer = fs.readFileSync(filePath);
-  return `data:${mimeType};base64,${buffer.toString('base64')}`;
+
+  // If SVG, convert to high-res JPEG so vision models won't choke on vector XML
+  if (ext === '.svg' || mimeType === 'image/svg+xml') {
+    try {
+      const sharp = require('sharp');
+      const jpgBuf = await sharp(buffer).jpeg({ quality: 90 }).toBuffer();
+      return `data:image/jpeg;base64,${jpgBuf.toString('base64')}`;
+    } catch (svgErr) {
+      console.warn('[imageInputToDataUrl] SVG rasterization failed, using raw:', svgErr.message);
+    }
+  }
+
+  // Optimize and downscale large avatar images before base64 encoding
+  // Large files (> 1MB or > 1024px) trigger HTTP 413 or token limits on remote vision APIs (NVIDIA, Groq, OpenAI)
+  try {
+    const sharp = require('sharp');
+    const optimized = await sharp(buffer)
+      .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 85 })
+      .toBuffer();
+    return `data:image/jpeg;base64,${optimized.toString('base64')}`;
+  } catch (optErr) {
+    return `data:${mimeType};base64,${buffer.toString('base64')}`;
+  }
 }
 
 /**
@@ -266,114 +318,179 @@ function fileToDataUrl(filePath) {
 }
 
 /**
- * Diverse ethnic name & bio pools for intelligent profile generation.
+ * Robust parser for LLM profile responses.
+ * Handles <think> blocks, markdown code blocks, trailing commas, unescaped quotes,
+ * plain-text key-value responses, case-insensitive keys, and nested structures.
  */
-const DIVERSE_NAME_POOLS = [
-  {
-    country: 'India',
-    firstNames: ['Kiara', 'Aisha', 'Meera', 'Rhea', 'Tara', 'Dia', 'Roshni', 'Kavya', 'Simran', 'Tanya', 'Zoya', 'Naina', 'Sanjana', 'Pooja', 'Mira', 'Aditi', 'Natasha', 'Shanaya', 'Alia', 'Ishani', 'Kritika', 'Riddhima', 'Avani', 'Suhana', 'Palak', 'Tanvi', 'Anvi', 'Vaani'],
-    surnames: ['Kapoor', 'Verma', 'Mehra', 'Singhania', 'Deshmukh', 'Sen', 'Roy', 'Joshi', 'Patel', 'Nair', 'Chauhan', 'Merchant', 'Saxena', 'Bose', 'Reddy', 'Iyer', 'Menon', 'Kashyap', 'Chhabra', 'Khanna', 'Malhotra', 'Bhatia', 'Oberoi', 'Talwar', 'Chowdhury', 'Dhar'],
-    bios: [
-      'Blending effortless minimalism with high-fashion allure. Chasing golden sunsets, dewy aesthetics, and unapologetic self-expression ✨📸',
-      'From runway glances to intimate chai cafes. Curating statement silhouettes with a touch of modern romance and regal grace 🕊️💫',
-      'Living between bold modern glamour and soulful heritage. Here for haute couture, film photography, and fearless ambition 💋✨',
-      'Quiet luxury meets vibrant energy. Celebrating everyday poetry through curated style and luminous elegance 🥂🌸'
-    ]
-  },
-  {
-    country: 'United States',
-    firstNames: ['Harper', 'Sienna', 'Emma', 'Olivia', 'Maya', 'Clara', 'Chloe', 'Gemma', 'Stella', 'Natalie', 'Zoe', 'Seraphina', 'Luna', 'Celeste', 'Kendall', 'Brooke'],
-    surnames: ['Brooks', 'Miller', 'Vance', 'Sinclair', 'Bennett', 'Collins', 'Ward', 'Sterling', 'Holt', 'Wilder', 'Hayes', 'Monroe', 'Preston', 'Carrington'],
-    bios: [
-      'East Coast ambition with West Coast golden light. Digital curator addicted to vintage denim, architectural lines, and dirty martinis 🍸✨',
-      'Chasing horizon lines and editorial minimalism. Finding magic in simplicity, tailored blazers, and street-style spontaneity 📷🖤',
-      'Living life in full color and timeless style. Aesthetic curator, sunset chaser, and luxury daydreamer 🌴💫'
-    ]
-  },
-  {
-    country: 'France',
-    firstNames: ['Camille', 'Chloe', 'Elodie', 'Celine', 'Juliette', 'Ines', 'Margaux', 'Leonie', 'Amelie', 'Manon'],
-    surnames: ['Laurent', 'Dupont', 'Moreau', 'Fontaine', 'Beaumont', 'Lefebvre', 'Renard', 'Girard', 'Vidal', 'Mercier'],
-    bios: [
-      'Effortless Parisian chic with a modern editorial edge. Believer in red lipstick, oversized trenches, and unhurried café mornings ☕💋',
-      'Where classic romance meets contemporary haute couture. Crafting visual stories through light, shadow, and timeless elegance 🥐✨'
-    ]
-  },
-  {
-    country: 'Japan',
-    firstNames: ['Hana', 'Aoi', 'Kaori', 'Haruka', 'Sora', 'Ren', 'Suki', 'Emi', 'Yuki', 'Ayaka'],
-    surnames: ['Tanaka', 'Takahashi', 'Morita', 'Sato', 'Nakamura', 'Watanabe', 'Ito', 'Yamamoto', 'Kobayashi', 'Kato'],
-    bios: [
-      'Tokyo neon nights meet serene wabi-sabi minimalism. Capturing avant-garde silhouettes and delicate aesthetic details 🌸🖤',
-      'Visual designer and aesthetic explorer. Blending futuristic streetwear with timeless Japanese craftsmanship 🍵✨'
-    ]
-  },
-  {
-    country: 'Brazil',
-    firstNames: ['Camila', 'Valentina', 'Luciana', 'Isabella', 'Gabriela', 'Elena', 'Paloma', 'Mariana', 'Bianca', 'Larissa'],
-    surnames: ['Silva', 'Costa', 'Santos', 'Rios', 'Morales', 'Ramos', 'Vega', 'Delgado', 'Castillo', 'Navarro'],
-    bios: [
-      'Sun-drenched tropics and unstoppable rhythm. Embracing bold textures, golden skin, and magnetic Latin elegance 🌊🌺',
-      'Radiant warmth with high-fashion charisma. Living for ocean horizons, vibrant prints, and midnight celebrations 🌴✨'
-    ]
-  },
-  {
-    country: 'Italy',
-    firstNames: ['Isabella', 'Chiara', 'Alessia', 'Giulia', 'Elena', 'Sofia', 'Francesca', 'Beatrice', 'Vittoria'],
-    surnames: ['Rossi', 'Ferrari', 'Romano', 'Conti', 'De Luca', 'Costa', 'Marchetti', 'Moretti', 'Galli'],
-    bios: [
-      'La dolce vita embodied in modern silhouette. Silk scarves, Mediterranean sunshine, and unapologetic grandeur 🍋🍷',
-      'Artistic soul rooted in timeless Milanese tailoring. Celebrating passion, craftsmanship, and pure Italian glamour 🏛️✨'
-    ]
+function parseLLMProfileResponse(rawContent) {
+  if (!rawContent || typeof rawContent !== 'string') return null;
+
+  // 1. Strip think / thought / reasoning blocks (e.g. DeepSeek-R1, Qwen reasoning, StepFun, Nemotron)
+  let cleaned = rawContent
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+    .trim();
+
+  // If <think> was unclosed (cut off by token limit or model generated without closing tag), isolate JSON
+  if (cleaned.includes('<think>') || cleaned.includes('<thought>') || cleaned.includes('<reasoning>')) {
+    const firstJsonBrace = cleaned.indexOf('{');
+    if (firstJsonBrace !== -1) {
+      cleaned = cleaned.substring(firstJsonBrace).trim();
+    } else {
+      cleaned = cleaned
+        .replace(/<think>[\s\S]*/gi, '')
+        .replace(/<thought>[\s\S]*/gi, '')
+        .replace(/<reasoning>[\s\S]*/gi, '')
+        .trim();
+    }
   }
-];
 
-/**
- * Generate a unique, non-duplicative profile fallback across diverse cultures.
- */
-function generateDiverseProfile(existingNames = []) {
-  const normExisting = existingNames.map(n => n.trim().toLowerCase());
-  const normSurnames = existingNames.map(n => {
-    const parts = n.trim().split(/\s+/);
-    return parts[parts.length - 1].toLowerCase();
-  });
+  // 2. Strip markdown code fences if wrapped
+  cleaned = cleaned
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
 
-  // Shuffle pools so we explore diverse nationalities
-  const shuffledPools = [...DIVERSE_NAME_POOLS].sort(() => Math.random() - 0.5);
+  let parsed = null;
 
-  for (const pool of shuffledPools) {
-    const shuffledFirst = [...pool.firstNames].sort(() => Math.random() - 0.5);
-    const shuffledLast = [...pool.surnames].sort(() => Math.random() - 0.5);
-
-    for (const fn of shuffledFirst) {
-      for (const ln of shuffledLast) {
-        const candidate = `${fn} ${ln}`;
-        if (!normExisting.includes(candidate.toLowerCase()) && !normSurnames.includes(ln.toLowerCase())) {
-          const bio = pool.bios[Math.floor(Math.random() * pool.bios.length)];
-          const age = Math.floor(Math.random() * 8) + 21; // 21 - 28
-          return {
-            name: candidate,
-            country: pool.country,
-            age,
-            bio
-          };
-        }
+  // 3. Try to locate JSON object
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const candidateJson = cleaned.substring(firstBrace, lastBrace + 1);
+    try {
+      parsed = JSON.parse(candidateJson);
+    } catch (e1) {
+      // Try repairing common JSON issues (trailing commas, single quotes, unquoted keys)
+      try {
+        const repaired = candidateJson
+          .replace(/,\s*([\}\]])/g, '$1') // trailing commas
+          .replace(/([{,]\s*)(\w+)\s*:/g, '$1"$2":') // unquoted keys
+          .replace(/:\s*'([^']*)'/g, ':"$1"'); // single-quoted values
+        parsed = JSON.parse(repaired);
+      } catch (e2) {
+        // Continue to regex fallback
       }
     }
   }
 
-  // Fallback with unique counter if all combinations exhausted
-  const pool = DIVERSE_NAME_POOLS[0];
-  const fn = pool.firstNames[Math.floor(Math.random() * pool.firstNames.length)];
-  const ln = pool.surnames[Math.floor(Math.random() * pool.surnames.length)];
-  const age = Math.floor(Math.random() * 8) + 21;
-  const uniqueName = `${fn} ${ln} ${Math.floor(Math.random() * 90 + 10)}`;
-  return {
-    name: uniqueName,
-    country: pool.country,
-    age,
-    bio: pool.bios[0]
+  // 4. If parsed as array, take first object
+  if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object') {
+    parsed = parsed[0];
+  }
+
+  // 5. If parsed object has a nested "profile", "person", or "data" wrapper
+  if (parsed && typeof parsed === 'object') {
+    const inner = parsed.profile || parsed.person || parsed.data || parsed.subject || parsed.model;
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+      parsed = { ...inner, ...parsed };
+    }
+  }
+
+  // Helper to get case-insensitive / synonym property
+  const getField = (obj, keys) => {
+    if (!obj || typeof obj !== 'object') return null;
+    for (const k of keys) {
+      for (const prop of Object.keys(obj)) {
+        if (prop.toLowerCase() === k.toLowerCase() && obj[prop] !== undefined && obj[prop] !== null) {
+          const val = String(obj[prop]).trim();
+          if (val) return val;
+        }
+      }
+    }
+    return null;
   };
+
+  // 6. Regex extraction fallback if JSON parsing failed completely
+  const regexExtract = (patterns, text) => {
+    for (const pat of patterns) {
+      const match = text.match(pat);
+      if (match && match[1] && match[1].trim()) {
+        return match[1].trim().replace(/^["'*]+|["'*]+$/g, '').trim();
+      }
+    }
+    return null;
+  };
+
+  let name = getField(parsed, ['name', 'full_name', 'fullName', 'person_name', 'subject_name', 'model_name']);
+  if (!name) {
+    name = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:name|full[_\s]?name|person[_\s]?name)\b[\s*"'#]*[:=][\s*]*["']?([^"\r\n,*]+)/i,
+      /"name"\s*:\s*"([^"]+)"/i
+    ], cleaned);
+  }
+  // Fallback to searching unstripped rawContent if thinking tags stripped the answer
+  if (!name && rawContent !== cleaned) {
+    name = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:name|full[_\s]?name|person[_\s]?name)\b[\s*"'#]*[:=][\s*]*["']?([^"\r\n,*]+)/i,
+      /"name"\s*:\s*"([^"]+)"/i
+    ], rawContent);
+  }
+
+  let country = getField(parsed, ['country', 'nationality', 'origin', 'location', 'region']);
+  if (!country) {
+    country = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:country|nationality|origin|location)\b[\s*"'#]*[:=][\s*]*["']?([^"\r\n,*]+)/i,
+      /"country"\s*:\s*"([^"]+)"/i
+    ], cleaned);
+  }
+  if (!country && rawContent !== cleaned) {
+    country = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:country|nationality|origin|location)\b[\s*"'#]*[:=][\s*]*["']?([^"\r\n,*]+)/i,
+      /"country"\s*:\s*"([^"]+)"/i
+    ], rawContent);
+  }
+
+  let ageVal = getField(parsed, ['age', 'years_old', 'estimated_age', 'years']);
+  if (!ageVal) {
+    ageVal = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:age|years[_\s]?old|estimated[_\s]?age)\b[\s*"'#]*[:=][\s*]*["']?(\d+)/i,
+      /"age"\s*:\s*(\d+)/i
+    ], cleaned);
+  }
+  if (!ageVal && rawContent !== cleaned) {
+    ageVal = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:age|years[_\s]?old|estimated[_\s]?age)\b[\s*"'#]*[:=][\s*]*["']?(\d+)/i,
+      /"age"\s*:\s*(\d+)/i
+    ], rawContent);
+  }
+
+  let bio = getField(parsed, ['bio', 'biography', 'about', 'description', 'summary']);
+  if (!bio) {
+    bio = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:bio|biography|about|description|summary)\b[\s*"'#]*[:=][\s*]*["']?([^\r\n}]+)/i,
+      /"bio"\s*:\s*"([^"]+)"/i
+    ], cleaned);
+  }
+  if (!bio && rawContent !== cleaned) {
+    bio = regexExtract([
+      /(?:^|[\r\n,*])[\s*"'#\-]*\b(?:bio|biography|about|description|summary)\b[\s*"'#]*[:=][\s*]*["']?([^\r\n}]+)/i,
+      /"bio"\s*:\s*"([^"]+)"/i
+    ], rawContent);
+  }
+
+  // Filter out dummy placeholder text generated when vision is unavailable
+  const isPlaceholder = (val) => {
+    if (!val) return true;
+    const lower = val.toLowerCase();
+    return lower.includes('example name') || lower.includes('your name') || lower.includes('insert name') ||
+           lower.includes('example country') || lower.includes('example biography') || lower.includes('placeholder');
+  };
+
+  if (isPlaceholder(name)) name = null;
+  if (isPlaceholder(country)) country = null;
+  if (isPlaceholder(bio)) bio = null;
+
+  let age = null;
+  if (ageVal) {
+    const num = parseInt(ageVal, 10);
+    if (!isNaN(num) && num >= 18 && num <= 90) {
+      age = num;
+    }
+  }
+
+  return { name, country, age, bio };
 }
 
 /**
@@ -392,128 +509,340 @@ async function analyzeAvatarWithLLM(avatarPathOrUrl) {
 
   const dataUrl = await imageInputToDataUrl(avatarPathOrUrl);
   if (!dataUrl) {
-    console.warn(`[analyzeAvatarWithLLM] Avatar image could not be loaded into Data URL: ${avatarPathOrUrl}. Using diverse generator.`);
-    return generateDiverseProfile(existingNames);
+    console.warn(`[analyzeAvatarWithLLM] Avatar image could not be loaded into Data URL: ${avatarPathOrUrl}.`);
+    throw new Error('Avatar image could not be loaded into base64 Data URL for AI analysis.');
   }
 
   const settings = await getAISettings();
-  if (!settings.llm_endpoint || !settings.llm_endpoint.trim()) {
-    console.log('[analyzeAvatarWithLLM] LLM endpoint not configured. Using intelligent diverse generator.');
-    return generateDiverseProfile(existingNames);
-  }
-
-  let endpoint = settings.llm_endpoint.trim();
-  if (endpoint.endsWith('/')) {
-    endpoint = endpoint.slice(0, -1);
-  }
-  if (!endpoint.endsWith('/chat/completions')) {
-    endpoint = `${endpoint}/chat/completions`;
-  }
-
   const existingListStr = existingNames.length > 0 ? existingNames.join(', ') : 'None yet';
+
+  // Build list of candidate endpoints (configured endpoint first, then local fallback if primary fails)
+  const candidateEndpoints = [];
+  if (settings.llm_endpoint && settings.llm_endpoint.trim()) {
+    let ep = settings.llm_endpoint.trim();
+    if (ep.endsWith('/')) ep = ep.slice(0, -1);
+    if (!ep.endsWith('/chat/completions')) {
+      if (ep.endsWith('/v1')) {
+        ep = `${ep}/chat/completions`;
+      } else {
+        ep = `${ep}/v1/chat/completions`;
+      }
+    }
+    candidateEndpoints.push({
+      url: ep,
+      model: settings.llm_model || 'llama3.2-vision',
+      isPrimary: true
+    });
+  }
+
+  // Only if no endpoint is configured at all, add local LM Studio and Ollama as default discovery endpoints
+  if (candidateEndpoints.length === 0) {
+    candidateEndpoints.push({
+      url: 'http://127.0.0.1:1234/v1/chat/completions',
+      model: 'qwen3.5-v',
+      isPrimary: false
+    });
+    candidateEndpoints.push({
+      url: 'http://127.0.0.1:11434/v1/chat/completions',
+      model: 'llama3.2-vision',
+      isPrimary: false
+    });
+  }
 
   const systemPrompt = settings.llm_prompt && settings.llm_prompt.trim().length > 0
     ? settings.llm_prompt
     : `You are an expert AI stylist and creative profiler. Analyze the portrait/avatar image provided and return structured data about the person.
 Your response MUST be a single, valid JSON object with the following fields:
-- "country": Inferred country or nationality of origin (e.g. "India", "United States", "France", "Japan", "Italy", "Brazil", etc.).
+- "country": Inferred country or nationality of origin (e.g. "India", "United States", "France", "Pakistan", "Bangladesh", "Brazil", etc.).
 - "age": A realistic estimated integer age (e.g. 24).
 - "name": A realistic, natural full name appropriate for the inferred country. CRITICAL REQUIREMENT: You MUST NOT reuse any of these existing names or surnames: [${existingListStr}]. Generate a 100% unique, fresh first name and surname.
-- "bio": A short, glamorous, engaging bio (2-3 sentences, maximum 400 characters) written in an authentic tone that highlights her aesthetic, style, and charisma.
+- "bio": A short, glamorous, engaging bio (3-4 sentences with erotic emojis, max 400 characters) written in an authentic tone that drips with charisma. She's a gorgeous whore who treats dating like a buffet; ready to devour any stranger for a quick, filthy hookup.
 Output strictly JSON without markdown delimiters or extra text.`;
 
   const userPrompt = `Analyze this profile picture/avatar.
 Identify her country, estimate her age, choose a DISTINCT, NON-DUPLICATE authentic name (DO NOT use any existing name: ${existingListStr}), and write an attractive, glamorous bio.
 Return strictly valid JSON with keys: "country", "age", "name", "bio".`;
 
-  const payload = {
-    model: settings.llm_model || 'llama3.2-vision',
-    messages: [
-      { role: 'system', content: systemPrompt },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: userPrompt },
-          { type: 'image_url', image_url: { url: dataUrl } }
-        ]
-      }
-    ],
-    temperature: 0.8,
-    max_tokens: 600
-  };
-
   const headers = { 'Content-Type': 'application/json' };
   if (settings.llm_api_key && settings.llm_api_key.trim().length > 0) {
     headers['Authorization'] = `Bearer ${settings.llm_api_key.trim()}`;
   }
 
-  try {
-    // 8-second timeout so offline or broken tunnel endpoints fail fast and gracefully
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+  let lastError = null;
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
+  for (const candidate of candidateEndpoints) {
+    try {
+      console.log(`[analyzeAvatarWithLLM] Attempting vision LLM analysis via ${candidate.url} (model: ${candidate.model})...`);
+      
+      const isNvidia = candidate.url.includes('nvidia.com');
+      const isReasoning = candidate.model.toLowerCase().includes('reasoning') ||
+                          candidate.model.toLowerCase().includes('step-5') ||
+                          candidate.model.toLowerCase().includes('deepseek-r1') ||
+                          candidate.model.toLowerCase().includes('qwq');
 
-    if (!response.ok) {
-      const errorBody = await response.text().catch(() => '');
-      throw new Error(`LLM API returned ${response.status} ${response.statusText}: ${errorBody.slice(0, 300)}`);
+      const maxTokens = isReasoning || isNvidia ? 4096 : 2048;
+      const temperature = isReasoning || isNvidia ? 0.6 : 0.7;
+      const topP = isReasoning || isNvidia ? 0.95 : 1.0;
+
+      const requestHeaders = { ...headers };
+      if (candidate.url.includes('openrouter.ai')) {
+        requestHeaders['HTTP-Referer'] = 'http://localhost:3000';
+        requestHeaders['X-Title'] = 'MediaShare';
+      }
+
+      // Build prioritized list of payload attempts based on provider characteristics
+      const payloadAttempts = [];
+
+      if (isNvidia) {
+        // NVIDIA NIM reasoning models (e.g. nemotron-3-nano-omni, step-5-preview)
+        // Format 1: Single user message with chat_template_kwargs thinking enabled
+        payloadAttempts.push({
+          desc: 'NVIDIA multimodal with thinking enabled',
+          body: {
+            model: candidate.model,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: `${systemPrompt}\n\n${userPrompt}` },
+                  { type: 'image_url', image_url: { url: dataUrl } }
+                ]
+              }
+            ],
+            max_tokens: maxTokens,
+            temperature,
+            top_p: topP,
+            reasoning_budget: 2048,
+            chat_template_kwargs: { enable_thinking: true }
+          }
+        });
+
+        // Format 2: Single user message without chat_template_kwargs (for standard NVIDIA vision endpoints)
+        payloadAttempts.push({
+          desc: 'NVIDIA multimodal standard user message',
+          body: {
+            model: candidate.model,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: `${systemPrompt}\n\n${userPrompt}` },
+                  { type: 'image_url', image_url: { url: dataUrl } }
+                ]
+              }
+            ],
+            max_tokens: maxTokens,
+            temperature,
+            top_p: topP
+          }
+        });
+
+        // Format 3: System + User multimodal
+        payloadAttempts.push({
+          desc: 'NVIDIA multimodal with system role',
+          body: {
+            model: candidate.model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: userPrompt },
+                  { type: 'image_url', image_url: { url: dataUrl } }
+                ]
+              }
+            ],
+            max_tokens: maxTokens,
+            temperature,
+            top_p: topP
+          }
+        });
+
+        // Format 4: Text-only fallback
+        payloadAttempts.push({
+          desc: 'NVIDIA text-only fallback',
+          body: {
+            model: candidate.model,
+            messages: [
+              {
+                role: 'user',
+                content: `${systemPrompt}\n\n${userPrompt}`
+              }
+            ],
+            max_tokens: maxTokens,
+            temperature,
+            top_p: topP
+          }
+        });
+      } else {
+        // Standard OpenAI / OpenRouter / Groq / Ollama / LM Studio endpoints
+        payloadAttempts.push({
+          desc: 'multimodal standard (system + user)',
+          body: {
+            model: candidate.model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: userPrompt },
+                  { type: 'image_url', image_url: { url: dataUrl } }
+                ]
+              }
+            ],
+            temperature,
+            max_tokens: maxTokens
+          }
+        });
+
+        payloadAttempts.push({
+          desc: 'multimodal single-user message',
+          body: {
+            model: candidate.model,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: `${systemPrompt}\n\n${userPrompt}` },
+                  { type: 'image_url', image_url: { url: dataUrl } }
+                ]
+              }
+            ],
+            temperature,
+            max_tokens: maxTokens
+          }
+        });
+
+        payloadAttempts.push({
+          desc: 'text-only fallback',
+          body: {
+            model: candidate.model,
+            messages: [
+              {
+                role: 'user',
+                content: `${systemPrompt}\n\n${userPrompt}`
+              }
+            ],
+            temperature,
+            max_tokens: maxTokens
+          }
+        });
+      }
+
+      let rawContent = null;
+      let lastAttemptError = null;
+
+      for (const attempt of payloadAttempts) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 300000); // 300s timeout for local / heavy inference
+
+          const response = await fetch(candidate.url, {
+            method: 'POST',
+            headers: requestHeaders,
+            body: JSON.stringify(attempt.body),
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+
+          if (!response.ok) {
+            const errorBody = await response.text().catch(() => '');
+            const err = new Error(`HTTP ${response.status} ${response.statusText}: ${errorBody.slice(0, 300)}`);
+            // If 400 Bad Request / 422 Unprocessable, try next payload attempt
+            if (response.status === 400 || response.status === 422) {
+              console.warn(`[analyzeAvatarWithLLM] ${attempt.desc} returned ${response.status}. Trying next format...`);
+              lastAttemptError = err;
+              continue;
+            }
+            throw err;
+          }
+
+          const result = await response.json();
+          
+          // Robust content extraction across OpenAI, NVIDIA NIM, OpenRouter, Groq, Ollama, KoboldCpp
+          if (result.choices?.[0]?.message?.content) {
+            const c = result.choices[0].message.content;
+            if (typeof c === 'string') rawContent = c;
+            else if (Array.isArray(c)) rawContent = c.map(p => (typeof p === 'string' ? p : p.text || '')).join('\n');
+          }
+          // Also check reasoning_content (used by reasoning models when final text is in reasoning)
+          if ((!rawContent || !rawContent.trim()) && result.choices?.[0]?.message?.reasoning_content) {
+            const rc = result.choices[0].message.reasoning_content;
+            if (typeof rc === 'string') rawContent = rc;
+          }
+          if (!rawContent && typeof result.choices?.[0]?.text === 'string') {
+            rawContent = result.choices[0].text;
+          } else if (!rawContent && typeof result.message?.content === 'string') {
+            rawContent = result.message.content;
+          } else if (!rawContent && typeof result.response === 'string') {
+            rawContent = result.response;
+          } else if (!rawContent && typeof result.content === 'string') {
+            rawContent = result.content;
+          } else if (!rawContent && typeof result.generated_text === 'string') {
+            rawContent = result.generated_text;
+          }
+
+          if (rawContent && rawContent.trim()) {
+            break; // Succeeded
+          }
+        } catch (fetchErr) {
+          lastAttemptError = fetchErr;
+          if (fetchErr.name === 'AbortError') {
+            throw new Error(`LLM inference timed out after 120s at ${candidate.url}`);
+          }
+          console.warn(`[analyzeAvatarWithLLM] Attempt ${attempt.desc} failed: ${fetchErr.message}`);
+        }
+      }
+
+      if (!rawContent || !rawContent.trim()) {
+        throw lastAttemptError || new Error('LLM returned an empty response.');
+      }
+
+      // Robust extraction of profile fields from the model response
+      const parsedData = parseLLMProfileResponse(rawContent);
+      if (!parsedData) {
+        throw new Error(`Could not parse profile fields from model output: "${rawContent.slice(0, 150)}..."`);
+      }
+
+      let generatedName = parsedData.name?.trim() || '';
+      const normExisting = existingNames.map(n => n.toLowerCase());
+
+      if (!generatedName) {
+        throw new Error('AI model did not return a valid name. You can fill details manually.');
+      }
+
+      // If name exactly matches an existing profile, append a suffix to keep it unique
+      if (normExisting.includes(generatedName.toLowerCase())) {
+        generatedName = `${generatedName} II`;
+      }
+
+      console.log(`[analyzeAvatarWithLLM] Successfully generated profile for "${generatedName}" via ${candidate.model}`);
+      return {
+        name: generatedName,
+        country: parsedData.country || '',
+        age: parsedData.age || null,
+        bio: parsedData.bio || '',
+        from_llm: true,
+        model_used: candidate.model
+      };
+    } catch (err) {
+      console.warn(`[analyzeAvatarWithLLM] Candidate endpoint ${candidate.url} failed: ${err.message}`);
+      lastError = err;
     }
-
-    const result = await response.json();
-    const rawContent = result.choices?.[0]?.message?.content;
-    if (!rawContent) {
-      throw new Error('LLM returned an empty response.');
-    }
-
-    let parsedData = null;
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      parsedData = JSON.parse(jsonMatch[0]);
-    } else {
-      parsedData = JSON.parse(rawContent);
-    }
-
-    let generatedName = parsedData.name?.trim() || '';
-    const normExisting = existingNames.map(n => n.toLowerCase());
-    const normSurnames = existingNames.map(n => {
-      const parts = n.split(/\s+/);
-      return parts[parts.length - 1].toLowerCase();
-    });
-
-    // Check if LLM returned a duplicate name or duplicate surname
-    const parts = generatedName.split(/\s+/);
-    const genSurname = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
-    if (!generatedName || normExisting.includes(generatedName.toLowerCase()) || (genSurname && normSurnames.includes(genSurname))) {
-      console.log(`[analyzeAvatarWithLLM] LLM name "${generatedName}" conflicts with existing profiles. Generating unique replacement.`);
-      const fallback = generateDiverseProfile(existingNames);
-      generatedName = fallback.name;
-    }
-
-    return {
-      name: generatedName,
-      country: parsedData.country || 'India',
-      age: typeof parsedData.age === 'number' ? parsedData.age : parseInt(parsedData.age, 10) || 24,
-      bio: parsedData.bio || 'Living life in full color and timeless style.'
-    };
-  } catch (err) {
-    console.warn(`[analyzeAvatarWithLLM] LLM analysis unavailable (${err.message}). Using diverse unique profile generator.`);
-    return generateDiverseProfile(existingNames);
   }
+
+  // If all candidate endpoints failed, throw error instead of feeding dummy data
+  console.warn(`[analyzeAvatarWithLLM] All LLM endpoints failed (${lastError?.message || 'unknown error'}).`);
+  throw new Error(`AI analysis failed: ${lastError?.message || 'LLM unreachable or returned invalid response'}. You can fill details manually.`);
 }
 
 /**
  * Extract the first frame of a video using ffmpeg or fallback to placeholder.
  * Returns the absolute path and relative URL of the extracted image.
  */
-function extractVideoFirstFrame(videoPathOrUrl) {
+function extractVideoFirstFrame(videoPathOrUrl, customOutputDir = null) {
   const uploadsDir = config.UPLOADS_DIR || config.UPLOAD_DIR || path.resolve(__dirname, '../../uploads');
-  const thumbsDir = path.join(uploadsDir, 'thumbs');
+  const thumbsDir = customOutputDir || path.join(uploadsDir, 'thumbs');
   if (!fs.existsSync(thumbsDir)) {
     fs.mkdirSync(thumbsDir, { recursive: true });
   }
@@ -540,11 +869,12 @@ function extractVideoFirstFrame(videoPathOrUrl) {
 
   const frameFileName = `${baseName}_frame1.jpg`;
   const framePath = path.join(thumbsDir, frameFileName);
+  const webUrl = customOutputDir ? null : `/uploads/thumbs/${frameFileName}`;
 
   if (fs.existsSync(framePath) && fs.statSync(framePath).size > 0) {
     return {
       filePath: framePath,
-      url: `/uploads/thumbs/${frameFileName}`
+      url: webUrl
     };
   }
 
@@ -559,6 +889,13 @@ function extractVideoFirstFrame(videoPathOrUrl) {
       });
     } catch (err2) {
       if (isRemote) {
+        // Check if remote URL is an HTML embed webpage (like Streamtape /e/ or /v/) rather than a direct video stream
+        const isHtmlEmbed = /streamtape\.(?:com|to|net)\/(?:e|v)\//i.test(videoPathOrUrl);
+        if (isHtmlEmbed) {
+          console.warn(`[extractVideoFirstFrame] Skipping direct curl download of embed URL: ${videoPathOrUrl}`);
+          return null;
+        }
+
         // Fallback: download remote video to a temporary local file and extract frame
         const tempVideoPath = path.join(thumbsDir, `temp_dl_${Date.now()}_${baseName}.mp4`);
         try {
@@ -881,6 +1218,7 @@ module.exports = {
   resolveFilePath,
   fileToDataUrl,
   imageInputToDataUrl,
+  parseLLMProfileResponse,
   analyzeAvatarWithLLM,
   extractVideoFirstFrame,
   compareFaces,

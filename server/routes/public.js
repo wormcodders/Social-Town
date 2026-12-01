@@ -3,7 +3,8 @@ const router = express.Router();
 const { dbRun, dbGet, dbAll } = require('../db');
 const { optionalAuth, getUserById } = require('../middleware/userAuth');
 const { asyncHandler } = require('../middleware/errors');
-const { commentSchema, sanitizeText } = require('../utils/security');
+const { commentSchema, sanitizeText, sanitizeRedirectLinks } = require('../utils/security');
+const trafficAnalytics = require('../utils/trafficAnalytics');
 
 // GET /api/public/csrf-token - returns CSRF token for forms
 router.get('/csrf-token', (req, res) => {
@@ -13,40 +14,32 @@ router.get('/csrf-token', (req, res) => {
 
 // GET /api/public/ui-settings - returns public UI Settings
 router.get('/ui-settings', asyncHandler(async (req, res) => {
+  const defaults = {
+    app_name: 'MediaShare',
+    app_icon_url: '',
+    grid_layout: '4x5',
+    grid_columns: 4,
+    profiles_per_page: 20,
+    enable_pagination: 1,
+    card_aspect_ratio: 'portrait',
+    show_trending_banner: 1,
+    accent_color: '#e1306c',
+    footer_text: '© 2026 MediaShare',
+    redirect_links: []
+  };
   try {
     const row = await dbGet('SELECT * FROM ui_settings WHERE id = 1');
-    const defaults = {
-      app_name: 'MediaShare',
-      app_icon_url: '',
-      grid_layout: '4x5',
-      grid_columns: 4,
-      profiles_per_page: 20,
-      enable_pagination: 1,
-      card_aspect_ratio: 'portrait',
-      show_trending_banner: 1,
-      accent_color: '#e1306c',
-      footer_text: '© 2026 MediaShare'
-    };
+    const merged = row ? { ...defaults, ...row } : { ...defaults };
+    merged.redirect_links = sanitizeRedirectLinks(row?.redirect_links);
     res.json({
       success: true,
-      settings: row ? { ...defaults, ...row } : defaults
+      settings: merged
     });
   } catch (err) {
     console.error('Error fetching public UI settings:', err);
     res.json({
       success: true,
-      settings: {
-        app_name: 'MediaShare',
-        app_icon_url: '',
-        grid_layout: '4x5',
-        grid_columns: 4,
-        profiles_per_page: 20,
-        enable_pagination: 1,
-        card_aspect_ratio: 'portrait',
-        show_trending_banner: 1,
-        accent_color: '#e1306c',
-        footer_text: '© 2026 MediaShare'
-      }
+      settings: defaults
     });
   }
 }));
@@ -208,7 +201,7 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
     if (subjectIds.length > 0) {
       const placeholders = subjectIds.map(() => '?').join(',');
       const recentMedia = await dbAll(`
-        SELECT id, subject_id, type, original_url, thumb_url, caption
+        SELECT id, subject_id, type, original_url, thumb_url, backup_url, caption
         FROM media
         WHERE subject_id IN (${placeholders})
         ORDER BY created_at DESC
@@ -216,11 +209,14 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
       recentMedia.forEach(m => {
         if (!mediaMap[m.subject_id]) mediaMap[m.subject_id] = [];
         if (mediaMap[m.subject_id].length < 3) {
+          const isEmbed = m.thumb_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(m.thumb_url);
+          const cleanThumb = (!isEmbed && m.thumb_url) ? m.thumb_url : (m.type === 'image' ? m.original_url : '');
           mediaMap[m.subject_id].push({
             id: m.id,
             type: m.type,
-            thumb_url: m.thumb_url || m.original_url,
-            thumbnail_url: m.thumb_url || m.original_url,
+            thumb_url: cleanThumb,
+            thumbnail_url: cleanThumb,
+            backup_url: m.backup_url || '',
             original_url: m.original_url,
             url: m.original_url,
             caption: m.caption || ''
@@ -291,6 +287,14 @@ router.get('/subjects/:slug', optionalAuth, asyncHandler(async (req, res) => {
       return res.status(404).json({ error: 'Subject not found' });
     }
 
+    // Record profile view for traffic analytics (debounced with 15-min sliding window)
+    trafficAnalytics.recordProfileView({
+      subjectId: subject.id,
+      req,
+      userId: req.user?.id || null,
+      sessionId: req.cookies?.viewer_id || ''
+    }).catch(e => console.warn('[Traffic Analytics view record warning]:', e.message));
+
     // Check if current user follows this subject
     let isFollowing = false;
     if (req.user?.id) {
@@ -344,7 +348,7 @@ router.get('/subjects/:slug', optionalAuth, asyncHandler(async (req, res) => {
         (SELECT COUNT(*) FROM comments WHERE media_id = m.id) as comment_count
       FROM media m
       WHERE m.subject_id = ?
-      ORDER BY m.sort_order ASC, m.created_at DESC
+      ORDER BY m.created_at DESC, m.id DESC
     `, [subject.id]);
 
     // Fetch top 2 recent comments for each media item for the feed view
@@ -370,19 +374,42 @@ router.get('/subjects/:slug', optionalAuth, asyncHandler(async (req, res) => {
       });
     }
 
-    const formattedMedia = media.map(m => ({
-      ...m,
-      url: m.original_url || m.url,
-      original_url: m.original_url || m.url,
-      thumb_url: m.thumb_url || m.thumbnail_url || m.original_url || m.url,
-      thumbnail_url: m.thumb_url || m.thumbnail_url || m.original_url || m.url,
-      like_count: m.like_count || 0,
-      comment_count: m.comment_count || 0,
-      view_count: m.view_count || 0,
-      share_count: m.share_count || 0,
-      is_liked: likedMediaIds.has(m.id),
-      recent_comments: commentsMap[m.id] || []
-    }));
+    const formattedMedia = media.map(m => {
+      const isEmbed = (u) => u && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(u);
+      const isVid = m.type === 'video' || /\.(mp4|webm|mov)$/i.test(m.original_url || m.url || '');
+      const cleanThumb = (!isEmbed(m.thumb_url) && m.thumb_url && !/\.(mp4|webm|mov)$/i.test(m.thumb_url))
+        ? m.thumb_url
+        : (!isEmbed(m.thumbnail_url) && m.thumbnail_url && !/\.(mp4|webm|mov)$/i.test(m.thumbnail_url)
+          ? m.thumbnail_url
+          : (!isVid && !isEmbed(m.original_url) ? (m.original_url || m.url || '') : ''));
+
+      let finalUrl = m.original_url || m.url || '';
+      let finalStreamtapeUrl = m.streamtape_url || '';
+      const stIdMatch = String(finalUrl).match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/i) ||
+                        String(finalStreamtapeUrl).match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/i) ||
+                        (m.streamtape_id ? [null, m.streamtape_id] : null);
+      if (stIdMatch && stIdMatch[1]) {
+        finalStreamtapeUrl = `https://streamta.pe/e/${stIdMatch[1]}`;
+        if (finalUrl.includes('streamtape')) {
+          finalUrl = `https://streamta.pe/e/${stIdMatch[1]}`;
+        }
+      }
+
+      return {
+        ...m,
+        url: finalUrl,
+        original_url: finalUrl,
+        streamtape_url: finalStreamtapeUrl,
+        thumb_url: cleanThumb,
+        thumbnail_url: cleanThumb,
+        like_count: m.like_count || 0,
+        comment_count: m.comment_count || 0,
+        view_count: m.view_count || 0,
+        share_count: m.share_count || 0,
+        is_liked: likedMediaIds.has(m.id),
+        recent_comments: commentsMap[m.id] || []
+      };
+    });
 
     // Build dynamic highlights (Most Liked, Most Commented, Most Shared)
     const sortedByLikes = [...formattedMedia].sort((a, b) => (b.like_count || 0) - (a.like_count || 0));
@@ -742,6 +769,23 @@ router.post('/media/:id/view', asyncHandler(async (req, res) => {
   } catch (err) {
     console.error('Error recording view:', err);
     res.status(500).json({ error: 'Failed to record view' });
+  }
+}));
+
+// POST /api/public/subjects/:id/view - record profile view for traffic analytics
+router.post('/subjects/:id/view', optionalAuth, asyncHandler(async (req, res) => {
+  try {
+    const { id } = req.params;
+    const result = await trafficAnalytics.recordProfileView({
+      subjectId: id,
+      req,
+      userId: req.user?.id || null,
+      sessionId: req.cookies?.viewer_id || ''
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('Error recording subject view:', err);
+    res.status(500).json({ error: 'Failed to record subject view' });
   }
 }));
 

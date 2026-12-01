@@ -18,7 +18,8 @@ async function syncAllVideoThumbnails() {
 
   for (const video of videos) {
     console.log(`\nProcessing video ID ${video.id}: ${video.original_url}`);
-    const frameResult = extractVideoFirstFrame(video.original_url);
+    const tempOutputDir = isCloud ? require('os').tmpdir() : null;
+    const frameResult = extractVideoFirstFrame(video.original_url, tempOutputDir);
     if (!frameResult || !frameResult.filePath || !fs.existsSync(frameResult.filePath)) {
       console.warn(`Could not extract first frame for video ${video.id}`);
       continue;
@@ -36,6 +37,8 @@ async function syncAllVideoThumbnails() {
         }
       } catch (err) {
         console.warn(`Cloud upload failed for video ${video.id}, using local frame URL:`, err.message);
+      } finally {
+        await fs.promises.unlink(frameResult.filePath).catch(() => {});
       }
     }
 

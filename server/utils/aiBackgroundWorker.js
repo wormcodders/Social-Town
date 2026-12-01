@@ -207,18 +207,26 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
 
   let mediaImagePath = media.original_url;
 
-  // If video, extract keyframe
+  // If video, check existing poster or extract keyframe
   if (media.type === 'video') {
-    const frameResult = extractVideoFirstFrame(media.original_url);
-    if (frameResult && frameResult.filePath) {
-      mediaImagePath = frameResult.filePath;
+    if (media.thumb_url && media.thumb_url.trim().length > 0) {
+      // High-resolution video poster already exists (e.g. from uploadVideoDual)
+      mediaImagePath = media.thumb_url;
+    } else {
+      // If no thumbnail, extract from direct backup URL (e.g. Catbox direct mp4) or original URL
+      const isStreamtapeEmbed = media.original_url && /streamtape\.(?:com|to|net)\/(?:e|v)\//i.test(media.original_url);
+      const targetVideo = (isStreamtapeEmbed && media.backup_url) ? media.backup_url : (media.original_url || media.backup_url);
+      const isCloud = settings.storage_provider === 'cloud';
+      const tempOutputDir = isCloud ? require('os').tmpdir() : null;
+      const frameResult = extractVideoFirstFrame(targetVideo, tempOutputDir);
 
-      // Update thumbnail URL if not already set
-      if (!media.thumb_url || media.thumb_url === '') {
+      if (frameResult && frameResult.filePath) {
+        mediaImagePath = frameResult.filePath;
+
+        // Update thumbnail URL if not already set
         try {
-          let updatedThumbUrl = frameResult.url;
+          let updatedThumbUrl = frameResult.url || '';
           const cloudStorage = require('./cloudStorage');
-          const isCloud = settings.storage_provider === 'cloud';
           if (isCloud) {
             const frameBuf = await fs.promises.readFile(frameResult.filePath);
             const frameFileName = path.basename(frameResult.filePath);
@@ -226,21 +234,25 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
             if (cloudPoster && (cloudPoster.thumb_url || cloudPoster.url)) {
               updatedThumbUrl = cloudPoster.thumb_url || cloudPoster.url;
             }
+            // Clean up temporary local frame immediately after cloud upload
+            await fs.promises.unlink(frameResult.filePath).catch(() => {});
           }
-          await dbRun('UPDATE media SET thumb_url = ? WHERE id = ?', [updatedThumbUrl, mediaId]);
-          media.thumb_url = updatedThumbUrl;
+          if (updatedThumbUrl) {
+            await dbRun('UPDATE media SET thumb_url = ? WHERE id = ?', [updatedThumbUrl, mediaId]);
+            media.thumb_url = updatedThumbUrl;
+          }
         } catch (thumbErr) {
           if (frameResult.url) {
             await dbRun('UPDATE media SET thumb_url = ? WHERE id = ?', [frameResult.url, mediaId]).catch(() => {});
           }
         }
+      } else {
+        await dbRun(
+          "UPDATE media SET face_match_status = 'frame_extract_failed', face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
+          [mediaId]
+        );
+        return;
       }
-    } else {
-      await dbRun(
-        "UPDATE media SET face_match_status = 'frame_extract_failed', face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
-        [mediaId]
-      );
-      return;
     }
   }
 

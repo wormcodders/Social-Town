@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/css/base.css">
-  <link rel="stylesheet" href="/admin/admin.css?v=2.4">
+  <link rel="stylesheet" href="/admin/admin.css?v=2.6">
   <style>
     :root {
       --surface-1: #ffffff;
@@ -1124,6 +1124,109 @@
       text-transform: uppercase;
       border-radius: 4px;
     }
+
+    .media-fail-badge {
+      position: absolute;
+      top: 0.5rem;
+      right: 0.5rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      background: rgba(220, 38, 38, 0.95);
+      color: #fff;
+      cursor: pointer;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.5);
+      z-index: 3;
+      transition: transform 150ms ease;
+    }
+
+    .media-fail-badge:hover {
+      transform: scale(1.05);
+      background: #b91c1c;
+    }
+
+    /* Media Pagination */
+    .media-pagination-container {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-top: 1.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .media-pagination-info {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .media-pagination-controls {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .media-page-btn {
+      min-width: 32px;
+      height: 32px;
+      padding: 0 0.5rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 150ms ease;
+    }
+
+    .media-page-btn:hover:not(:disabled) {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+
+    .media-page-btn.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+      font-weight: 600;
+    }
+
+    .media-page-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .media-page-ellipsis {
+      padding: 0 0.25rem;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+    }
+
+    .media-per-page-selector {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .media-per-page-selector select {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.25rem 0.5rem;
+      font-size: 0.8125rem;
+      cursor: pointer;
+    }
     
     /* Empty State */
     .empty-state {
@@ -1246,6 +1349,17 @@
     .toast-error .toast-icon {
       color: #ef4444;
       background: rgba(239, 68, 68, 0.16);
+    }
+
+    .toast-warning {
+      background: #251b0f;
+      border-color: rgba(245, 158, 11, 0.5);
+      color: #fffbeb;
+    }
+
+    .toast-warning .toast-icon {
+      color: #f59e0b;
+      background: rgba(245, 158, 11, 0.16);
     }
 
     .toast-icon {
@@ -1428,23 +1542,23 @@
             <!-- Step 2: Profile Fields -->
             <div class="form-group">
               <label class="form-label" for="name">Name *</label>
-              <input type="text" id="name" name="name" class="form-input" required maxlength="100" placeholder="e.g. Camille Laurent">
+              <input type="text" id="name" name="name" class="form-input" required maxlength="100" placeholder="Enter full name or fetch with AI">
             </div>
 
             <div class="form-row" style="display: flex; gap: 16px;">
               <div class="form-group" style="flex: 1;">
                 <label class="form-label" for="country">Country</label>
-                <input type="text" id="country" name="country" class="form-input" placeholder="e.g. France, United States..." maxlength="100">
+                <input type="text" id="country" name="country" class="form-input" placeholder="Enter country (or fetch with AI)" maxlength="100">
               </div>
               <div class="form-group" style="flex: 1;">
                 <label class="form-label" for="age">Age</label>
-                <input type="number" id="age" name="age" class="form-input" placeholder="e.g. 24" min="1" max="120">
+                <input type="number" id="age" name="age" class="form-input" placeholder="Age (or fetch with AI)" min="1" max="120">
               </div>
             </div>
 
             <div class="form-group">
               <label class="form-label" for="bio">Bio</label>
-              <textarea id="bio" name="bio" class="form-textarea" maxlength="500" placeholder="Brief description of her outfit, aesthetic, and glamour..."></textarea>
+              <textarea id="bio" name="bio" class="form-textarea" maxlength="500" placeholder="Enter bio or fetch with AI..."></textarea>
               <p class="form-hint">Max 500 characters</p>
             </div>
 
@@ -1491,6 +1605,28 @@
 
           <div class="media-grid" id="media-grid">
             <!-- Media items will be loaded here -->
+          </div>
+
+          <!-- Media Pagination Container -->
+          <div class="media-pagination-container" id="media-pagination-container" style="display: none;">
+            <div class="media-pagination-info" id="media-pagination-info"></div>
+            <div class="media-pagination-controls" id="media-pagination-controls">
+              <button type="button" class="media-page-btn" id="media-prev-btn" onclick="changeMediaPage(mediaPagination.page - 1)" title="Previous page">
+                &larr; Prev
+              </button>
+              <div class="media-pagination-pages" id="media-pagination-pages" style="display: flex; gap: 4px;"></div>
+              <button type="button" class="media-page-btn" id="media-next-btn" onclick="changeMediaPage(mediaPagination.page + 1)" title="Next page">
+                Next &rarr;
+              </button>
+            </div>
+            <div class="media-per-page-selector">
+              <label for="media-limit-select">Per page:</label>
+              <select id="media-limit-select" onchange="changeMediaLimit(this.value)">
+                <option value="12" selected>12</option>
+                <option value="24">24</option>
+                <option value="48">48</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>
@@ -1560,7 +1696,7 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/admin/admin.js?v=2.1"></script>
+  <script src="/admin/admin.js?v=2.5"></script>
   <script>
     // Subject Form State
     const formState = {
@@ -1740,7 +1876,7 @@
           body: JSON.stringify({ avatar_url: avatarUrl })
         });
 
-        if (result.success && result.data) {
+        if (result.success && result.data && result.from_llm !== false) {
           const { name, country, age, bio } = result.data;
           
           const nameInput = document.getElementById('name');
@@ -1760,12 +1896,13 @@
             el.classList.add('field-highlight');
           });
 
-          showToast('Profile details generated by AI! Review and save.', 'success');
+          const model = result.model_used || result.data.model_used || 'Vision LLM';
+          showToast(`Profile details successfully generated by AI (${model})! Review and save.`, 'success');
         } else {
-          throw new Error(result.error || 'No details returned');
+          throw new Error(result.error || result.warning || 'No details returned by AI model');
         }
       } catch (err) {
-        showToast('AI analysis failed: ' + err.message, 'error');
+        showToast('AI analysis failed: ' + err.message + '. You can fill details manually.', 'error');
       } finally {
         btn.disabled = false;
         btn.innerHTML = originalHtml;
@@ -2095,6 +2232,15 @@
       }
     });
 
+    // Media Pagination State
+    let mediaPagination = {
+      page: 1,
+      limit: 12,
+      total: 0,
+      pages: 1
+    };
+    let currentSubjectMedia = [];
+
     // Upload files
     async function uploadFiles(files) {
       if (!formState.subjectId) {
@@ -2110,8 +2256,11 @@
       
       const total = files.length;
       let completed = 0;
+      let uploadErrors = [];
+      let uploadWarnings = [];
       
-      for (const file of files) {
+      for (let i = 0; i < total; i++) {
+        const file = files[i];
         const formData = new FormData();
         formData.append('files', file);
         
@@ -2124,37 +2273,83 @@
             body: formData
           });
           
-          if (!res.ok) throw new Error('Upload failed');
+          const data = await res.json().catch(() => ({}));
+
+          if (!res.ok) {
+            const msg = data.error || (data.errors && data.errors[0]?.error) || `Upload failed for ${file.name}`;
+            uploadErrors.push(msg);
+            showToast(msg, 'error', 6000);
+          } else {
+            if (data.errors && data.errors.length > 0) {
+              for (const errItem of data.errors) {
+                const msg = errItem.error || `Upload failed for ${file.name}`;
+                uploadErrors.push(msg);
+                showToast(msg, 'error', 6000);
+              }
+            }
+            if (data.warnings && data.warnings.length > 0) {
+              for (const warn of data.warnings) {
+                uploadWarnings.push(warn);
+                showToast(warn, 'warning', 7000);
+              }
+            }
+            if (data.uploaded && data.uploaded.length > 0) {
+              completed += data.uploaded.length;
+              for (const up of data.uploaded) {
+                if (up.warning && !uploadWarnings.includes(up.warning)) {
+                  uploadWarnings.push(up.warning);
+                  showToast(up.warning, 'warning', 7000);
+                }
+              }
+            } else if (!data.errors || data.errors.length === 0) {
+              completed++;
+            }
+          }
           
-          completed++;
-          const percent = Math.round((completed / total) * 100);
+          const percent = Math.round(((i + 1) / total) * 100);
           progressFill.style.width = percent + '%';
           progressText.textContent = `Uploading... ${percent}%`;
           
         } catch (err) {
           console.error('Upload error:', err);
+          uploadErrors.push(err.message || 'Upload failed');
+          showToast(`Upload failed for ${file.name}: ${err.message}`, 'error', 6000);
         }
       }
       
       setTimeout(() => {
         progress.classList.remove('active');
         progressFill.style.width = '0%';
-        showToast(`${completed} file(s) uploaded!`, 'success');
-        loadMedia();
+        if (completed > 0) {
+          showToast(`${completed} file(s) uploaded!`, 'success');
+        }
+        loadMedia(1, mediaPagination.limit);
         fileInput.value = '';
       }, 500);
     }
 
-    // Load media
-    async function loadMedia() {
+    // Load media with pagination
+    async function loadMedia(page = mediaPagination.page, limit = mediaPagination.limit) {
       if (!formState.subjectId) return;
+      mediaPagination.page = page;
+      mediaPagination.limit = limit;
       
       const grid = document.getElementById('media-grid');
+      const paginationContainer = document.getElementById('media-pagination-container');
       
       try {
-        const data = await api(`/api/admin/subjects/${formState.subjectId}/media`);
+        const data = await api(`/api/admin/subjects/${formState.subjectId}/media?page=${page}&limit=${limit}`);
+        currentSubjectMedia = data.media || [];
+
+        if (data.pagination) {
+          mediaPagination.total = data.pagination.total;
+          mediaPagination.pages = data.pagination.pages || Math.ceil(data.pagination.total / limit) || 1;
+        } else {
+          mediaPagination.total = currentSubjectMedia.length;
+          mediaPagination.pages = Math.ceil(currentSubjectMedia.length / limit) || 1;
+        }
         
-        if (data.media.length === 0) {
+        if (currentSubjectMedia.length === 0) {
           grid.innerHTML = `
             <div class="empty-state">
               <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -2165,10 +2360,11 @@
               <p>No media yet. Upload some files above!</p>
             </div>
           `;
+          if (paginationContainer) paginationContainer.style.display = 'none';
           return;
         }
         
-        grid.innerHTML = data.media.map(item => {
+        grid.innerHTML = currentSubjectMedia.map(item => {
           let consistencyBadge = '';
           if (item.face_match_percent !== null && item.face_match_percent !== undefined) {
             const isMatch = item.face_match_percent >= 60;
@@ -2181,16 +2377,41 @@
             consistencyBadge = `<span class="media-consistency-badge badge-pending">Analyzing face...</span>`;
           }
 
+          const isStreamtapeReady = Boolean(item.streamtape_status === 'ready' || item.streamtape_url || (item.original_url && item.original_url.includes('streamtape')));
+          const isCatboxReady = Boolean(item.catbox_status === 'ready' || (item.backup_url && item.backup_url.includes('catbox')) || (item.original_url && item.original_url.includes('catbox')));
+          const isDualFailed = item.type === 'video' && !isStreamtapeReady && !isCatboxReady;
+          const isPartialFailed = item.type === 'video' && (!isStreamtapeReady || !isCatboxReady) && !isDualFailed;
+
+          let failureBadge = '';
+          if (isDualFailed) {
+            failureBadge = `<span class="media-fail-badge" onclick="event.stopPropagation(); showSubjectMediaDetail(${item.id})" title="Upload failed on both providers. Click to retry.">⚠️ Failed (Retry)</span>`;
+          } else if (isPartialFailed) {
+            failureBadge = `<span class="media-fail-badge" style="background: rgba(217, 119, 6, 0.95);" onclick="event.stopPropagation(); showSubjectMediaDetail(${item.id})" title="One cloud provider failed. Click to retry.">⚠️ Incomplete (Retry)</span>`;
+          }
+
           return `
-          <div class="media-item" data-id="${item.id}">
+          <div class="media-item" data-id="${item.id}" onclick="showSubjectMediaDetail(${item.id})" style="cursor: pointer;">
             ${item.type === 'video' 
-              ? `<video src="${item.original_url}" muted></video>`
+              ? (item.thumb_url 
+                  ? `<img src="${item.thumb_url}" alt="" style="width:100%; height:100%; object-fit:cover;">` 
+                  : (item.backup_url
+                      ? `<video src="${item.backup_url}" muted></video>`
+                      : (item.streamtape_url || item.original_url?.includes('streamtape')
+                          ? `<iframe src="${item.streamtape_url || item.original_url}" style="width:100%; height:100%; border:none; pointer-events:none;"></iframe>`
+                          : `<video src="${item.original_url}" muted></video>`)))
               : `<img src="${item.thumb_url || item.original_url}" alt="">`
             }
             <span class="media-type-badge">${item.type}</span>
+            ${failureBadge}
             ${consistencyBadge}
             <div class="media-item-overlay">
-              <button class="media-action delete" onclick="deleteMedia(${item.id})" title="Delete">
+              <button class="media-action view" onclick="event.stopPropagation(); showSubjectMediaDetail(${item.id})" title="View Details & Retry Options">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+              </button>
+              <button class="media-action delete" onclick="event.stopPropagation(); deleteMedia(${item.id})" title="Delete">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
                   <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
@@ -2198,15 +2419,297 @@
               </button>
             </div>
             <input type="text" class="media-caption-input" 
-              value="${item.caption || ''}" 
+              value="${escapeHtml(item.caption || '')}" 
               placeholder="Add caption..."
+              onclick="event.stopPropagation()"
               onchange="updateCaption(${item.id}, this.value)">
           </div>
           `;
         }).join('');
+
+        renderSubjectMediaPagination();
         
       } catch (err) {
         grid.innerHTML = '<p class="empty-state">Failed to load media</p>';
+      }
+    }
+
+    function renderSubjectMediaPagination() {
+      const container = document.getElementById('media-pagination-container');
+      if (!container) return;
+      
+      const { page, limit, total, pages } = mediaPagination;
+      if (total <= 0) {
+        container.style.display = 'none';
+        return;
+      }
+      container.style.display = 'flex';
+
+      const start = (page - 1) * limit + 1;
+      const end = Math.min(page * limit, total);
+      
+      const info = document.getElementById('media-pagination-info');
+      if (info) {
+        info.textContent = `Showing ${start}-${end} of ${total} media files (Page ${page} of ${pages})`;
+      }
+
+      const prevBtn = document.getElementById('media-prev-btn');
+      if (prevBtn) {
+        prevBtn.disabled = page <= 1;
+      }
+
+      const nextBtn = document.getElementById('media-next-btn');
+      if (nextBtn) {
+        nextBtn.disabled = page >= pages;
+      }
+
+      const pagesContainer = document.getElementById('media-pagination-pages');
+      if (pagesContainer) {
+        pagesContainer.innerHTML = '';
+        const maxButtons = 7;
+        let startPage = 1;
+        let endPage = pages;
+
+        if (pages > maxButtons) {
+          startPage = Math.max(1, page - 2);
+          endPage = Math.min(pages, page + 2);
+
+          if (startPage > 1) {
+            pagesContainer.appendChild(createPageBtn(1, page === 1));
+            if (startPage > 2) {
+              const el = document.createElement('span');
+              el.className = 'media-page-ellipsis';
+              el.textContent = '...';
+              pagesContainer.appendChild(el);
+            }
+          }
+        }
+
+        for (let p = startPage; p <= endPage; p++) {
+          pagesContainer.appendChild(createPageBtn(p, p === page));
+        }
+
+        if (pages > maxButtons && endPage < pages) {
+          if (endPage < pages - 1) {
+            const el = document.createElement('span');
+            el.className = 'media-page-ellipsis';
+            el.textContent = '...';
+            pagesContainer.appendChild(el);
+          }
+          pagesContainer.appendChild(createPageBtn(pages, page === pages));
+        }
+      }
+
+      const limitSelect = document.getElementById('media-limit-select');
+      if (limitSelect) {
+        limitSelect.value = String(limit);
+      }
+    }
+
+    function createPageBtn(pageNum, isActive) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `media-page-btn ${isActive ? 'active' : ''}`;
+      btn.textContent = pageNum;
+      btn.onclick = (e) => {
+        e.preventDefault();
+        changeMediaPage(pageNum);
+      };
+      return btn;
+    }
+
+    function changeMediaPage(newPage) {
+      if (newPage < 1 || newPage > mediaPagination.pages || newPage === mediaPagination.page) return;
+      loadMedia(newPage, mediaPagination.limit);
+    }
+
+    function changeMediaLimit(newLimit) {
+      const limit = parseInt(newLimit, 10);
+      if (limit > 0) {
+        loadMedia(1, limit);
+      }
+    }
+
+    // Subject Form Media Preview & Retry Modal
+    function showSubjectMediaDetail(mediaId) {
+      const media = currentSubjectMedia.find(m => m.id === mediaId);
+      if (!media) return;
+
+      const existingModal = document.getElementById('subject-media-detail-modal');
+      if (existingModal) existingModal.remove();
+
+      const modal = document.createElement('div');
+      modal.className = 'modal-overlay active';
+      modal.id = 'subject-media-detail-modal';
+      modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; z-index: 9999; padding: 1.5rem;';
+
+      const isImage = media.type === 'image';
+      const filename = media.original_url ? media.original_url.split('/').pop() : `media_${media.id}`;
+      const catboxUrl = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
+      const streamtapeUrl = media.streamtape_url || (media.streamtape_id ? `https://streamta.pe/e/${media.streamtape_id}` : (media.original_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(media.original_url) ? media.original_url : ''));
+      const posterUrl = media.thumb_url || '';
+
+      const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || streamtapeUrl);
+      const isCatboxReady = Boolean(media.catbox_status === 'ready' || catboxUrl);
+      const hasLocalBackup = Boolean(media.local_path && media.local_path.trim());
+      const isVideo = media.type === 'video';
+      const isDualFailed = isVideo && !isStreamtapeReady && !isCatboxReady;
+
+      let previewHtml = '';
+      if (isImage) {
+        previewHtml = `<img src="${media.original_url}" alt="${filename}" style="max-width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px;">`;
+      } else if (isDualFailed) {
+        previewHtml = `
+          <div style="width: 100%; background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center;">
+            ${posterUrl 
+              ? `<img src="${posterUrl}" alt="First frame poster" style="width: 100%; max-height: 320px; object-fit: contain; display: block; opacity: 0.9;">`
+              : `<div style="height: 200px; display: flex; align-items: center; justify-content: center; color: #94a3b8;">No preview available</div>`
+            }
+            <div style="width: 100%; padding: 8px 12px; background: rgba(185, 28, 28, 0.95); color: #fff; font-size: 11px; text-align: center;">
+              ⚠️ Cloud upload failed for Streamtape & Catbox (3 retries each). First frame preserved. Use retry buttons below.
+            </div>
+          </div>
+        `;
+      } else if (catboxUrl) {
+        previewHtml = `
+          <video src="${catboxUrl}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 360px; object-fit: contain; background: #000; border-radius: 8px;"></video>
+        `;
+      } else if (streamtapeUrl) {
+        previewHtml = `
+          <iframe src="${streamtapeUrl}" width="100%" height="320" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; width: 100%; border: none;"></iframe>
+        `;
+      } else {
+        previewHtml = `<video src="${media.original_url}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 360px; object-fit: contain;"></video>`;
+      }
+
+      modal.innerHTML = `
+        <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 12px; width: 100%; max-width: 580px; max-height: 90vh; overflow-y: auto; box-shadow: 0 10px 25px rgba(0,0,0,0.5);">
+          <div style="display: flex; justify-content: space-between; align-items: center; padding: 1rem 1.25rem; border-bottom: 1px solid var(--border);">
+            <h3 style="margin: 0; font-size: 1.1rem; color: var(--text);">Media Preview & Retry</h3>
+            <button type="button" class="btn-close-modal" style="background: transparent; border: none; font-size: 20px; color: var(--text-muted); cursor: pointer;">&times;</button>
+          </div>
+          <div style="padding: 1.25rem;">
+            <div style="text-align: center; margin-bottom: 1rem;">
+              ${previewHtml}
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 0.75rem; font-size: 0.85rem;">
+              <div style="display: flex; justify-content: space-between;">
+                <span style="color: var(--text-muted);">Filename:</span>
+                <span style="font-weight: 500; color: var(--text);">${escapeHtml(filename)}</span>
+              </div>
+              <div style="display: flex; justify-content: space-between;">
+                <span style="color: var(--text-muted);">Type:</span>
+                <span style="font-weight: 500; color: var(--text);">${media.type}</span>
+              </div>
+              ${isVideo ? `
+                <!-- Streamtape Status -->
+                <div style="padding: 8px 10px; border-radius: 6px; background: ${isStreamtapeReady ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)'}; border: 1px solid ${isStreamtapeReady ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.35)'};">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="font-weight: 600; color: ${isStreamtapeReady ? '#10b981' : '#ef4444'};">
+                      ⚡ Streamtape: ${isStreamtapeReady ? '✓ Ready' : '⚠️ Failed'}
+                    </span>
+                    ${!isStreamtapeReady && (isCatboxReady || hasLocalBackup) ? `
+                      <button type="button" onclick="retrySubjectMediaUpload(${media.id}, 'streamtape')" style="font-size: 11px; padding: 3px 8px; background: #ef4444; color: #fff; border: none; border-radius: 4px; cursor: pointer;">
+                        ↻ ${isCatboxReady ? 'Replicate from Catbox' : 'Retry Streamtape'}
+                      </button>
+                    ` : ''}
+                  </div>
+                  ${streamtapeUrl ? `
+                    <div style="word-break: break-all; font-size: 11px; margin-top: 4px;">
+                      <a href="${streamtapeUrl}" target="_blank" rel="noopener noreferrer" style="color: var(--primary); text-decoration: underline;">${streamtapeUrl}</a>
+                    </div>
+                  ` : ''}
+                </div>
+
+                <!-- Catbox Status -->
+                <div style="padding: 8px 10px; border-radius: 6px; background: ${isCatboxReady ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)'}; border: 1px solid ${isCatboxReady ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.35)'};">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="font-weight: 600; color: ${isCatboxReady ? '#10b981' : '#ef4444'};">
+                      📁 Catbox.moe: ${isCatboxReady ? '✓ Ready' : '⚠️ Failed'}
+                    </span>
+                    ${!isCatboxReady && hasLocalBackup ? `
+                      <button type="button" onclick="retrySubjectMediaUpload(${media.id}, 'catbox')" style="font-size: 11px; padding: 3px 8px; background: #ef4444; color: #fff; border: none; border-radius: 4px; cursor: pointer;">
+                        ↻ Retry Catbox
+                      </button>
+                    ` : ''}
+                  </div>
+                  ${catboxUrl ? `
+                    <div style="word-break: break-all; font-size: 11px; margin-top: 4px;">
+                      <a href="${catboxUrl}" target="_blank" rel="noopener noreferrer" style="color: var(--primary); text-decoration: underline;">${catboxUrl}</a>
+                    </div>
+                  ` : ''}
+                </div>
+              ` : `
+                <div style="word-break: break-all;">
+                  <span style="color: var(--text-muted); display: block;">Image URL:</span>
+                  <a href="${media.original_url}" target="_blank" rel="noopener noreferrer" style="color: var(--primary); text-decoration: underline;">${media.original_url}</a>
+                </div>
+              `}
+
+              ${posterUrl ? `
+                <div style="word-break: break-all;">
+                  <span style="color: var(--text-muted); display: block;">Poster / Thumbnail URL:</span>
+                  <a href="${posterUrl}" target="_blank" rel="noopener noreferrer" style="color: var(--primary); text-decoration: underline;">${posterUrl}</a>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 0.5rem; padding: 1rem 1.25rem; border-top: 1px solid var(--border);">
+            ${isDualFailed ? `
+              <button type="button" onclick="retrySubjectMediaUpload(${media.id}, 'all')" style="padding: 0.5rem 1rem; border-radius: 6px; background: #b91c1c; color: #fff; border: none; cursor: pointer; font-size: 0.85rem; font-weight: 500; margin-right: auto;">
+                ↻ Retry Both Providers
+              </button>
+            ` : ''}
+            <button type="button" class="btn-close-modal" style="padding: 0.5rem 1rem; border-radius: 6px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); cursor: pointer; font-size: 0.85rem;">Close</button>
+          </div>
+        </div>
+      `;
+
+      document.body.appendChild(modal);
+
+      const closeHandler = () => modal.remove();
+      modal.querySelectorAll('.btn-close-modal').forEach(b => b.addEventListener('click', closeHandler));
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeHandler();
+      });
+    }
+
+    async function retrySubjectMediaUpload(mediaId, provider = 'all') {
+      const btn = event?.currentTarget;
+      let originalBtnHtml = '';
+      if (btn) {
+        originalBtnHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<span style="display:inline-block; width:10px; height:10px; border:2px solid currentColor; border-top-color:transparent; border-radius:50%; animation:spin 0.6s linear infinite; margin-right:4px;"></span> Retrying...`;
+      }
+
+      showToast(`Retrying ${provider === 'all' ? 'both providers' : provider} upload (up to 3 attempts)...`, 'info');
+
+      try {
+        const res = await api(`/api/admin/media/${mediaId}/retry-upload`, {
+          method: 'POST',
+          body: JSON.stringify({ provider })
+        });
+
+        if (res && res.success) {
+          showToast(res.message || 'Upload retry succeeded!', 'success');
+          // Reload current page
+          await loadMedia(mediaPagination.page, mediaPagination.limit);
+          // Update the open modal
+          showSubjectMediaDetail(mediaId);
+        } else {
+          showToast(res?.error || 'Retry upload failed after 3 attempts', 'error');
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = originalBtnHtml;
+          }
+        }
+      } catch (err) {
+        showToast('Retry error: ' + err.message, 'error');
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = originalBtnHtml;
+        }
       }
     }
 
@@ -2216,8 +2719,11 @@
       
       try {
         await api(`/api/admin/media/${id}`, { method: 'DELETE' });
-        document.querySelector(`.media-item[data-id="${id}"]`)?.remove();
         showToast('Media deleted', 'success');
+        if (currentSubjectMedia.length === 1 && mediaPagination.page > 1) {
+          mediaPagination.page--;
+        }
+        loadMedia(mediaPagination.page, mediaPagination.limit);
       } catch (err) {
         showToast('Delete failed: ' + err.message, 'error');
       }
@@ -2246,7 +2752,9 @@
       
       const iconHtml = type === 'success' 
         ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
-        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+        : (type === 'warning'
+          ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
+          : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>');
 
       toast.innerHTML = `
         <span class="toast-icon">${iconHtml}</span>
@@ -2476,9 +2984,27 @@
       }
     }
 
+    async function loadAIModelInfo() {
+      try {
+        const res = await api('/api/admin/ai/settings');
+        if (res && res.settings) {
+          const s = res.settings;
+          const hint = document.getElementById('avatar-hint');
+          if (hint) {
+            const modelName = s.llm_model || 'Vision LLM';
+            const ep = s.llm_endpoint || 'http://localhost:11434/v1';
+            hint.innerHTML = `Upload an avatar first, then click <strong>Fetch Details with AI</strong> to automatically infer country, age, name, and stylized bio.<br><span style="display: inline-block; margin-top: 5px; color: var(--color-text-secondary); font-size: 11px;">Active AI Engine: <strong>${escapeHtml(modelName)}</strong> via <a href="/admin/#ai-config" target="_blank" style="color: var(--color-primary); text-decoration: underline;">${escapeHtml(ep)}</a></span>`;
+          }
+        }
+      } catch (e) {
+        console.warn('Could not load AI settings info:', e);
+      }
+    }
+
     // Init
     initCropperEvents();
     loadSidebarProfiles();
+    loadAIModelInfo();
     if (!formState.subjectId) {
       document.getElementById('sidebar-btn-new-profile')?.classList.add('active');
     }

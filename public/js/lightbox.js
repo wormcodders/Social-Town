@@ -195,12 +195,57 @@ class Lightbox {
     document.getElementById('lightbox-next')?.classList.toggle('disabled', this.currentIndex === this.mediaItems.length - 1);
 
     // Build content
-    const isVideo = item.type === 'video' || /\.(mp4|webm|mov)$/i.test(item.original_url || item.url || '');
+    const isVideo = item.type === 'video' || /\.(mp4|webm|mov)$/i.test(item.original_url || item.url || '') || (item.original_url && item.original_url.includes('streamtape'));
     const mediaSrc = isVideo ? (item.original_url || item.url) : (item.url || item.original_url || item.thumb_url || '');
-    const posterSrc = (item.thumb_url && !/\.(mp4|webm|mov)$/i.test(item.thumb_url)) ? item.thumb_url : (item.thumbnail_url || '');
-    const mediaEl = isVideo
-      ? `<video src="${mediaSrc}" ${posterSrc ? `poster="${posterSrc}"` : ''} controls autoplay playsinline controlsList="nodownload" oncontextmenu="return false;" draggable="false"></video>`
-      : `<img src="${mediaSrc}" alt="${item.caption || 'Media'}" loading="lazy" draggable="false" oncontextmenu="return false;" />`;
+    const isValidPoster = (u) => u && typeof u === 'string' && !/\.(mp4|webm|mov)$/i.test(u) && !/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(u);
+    const posterSrc = isValidPoster(item.thumb_url) ? item.thumb_url : (isValidPoster(item.thumbnail_url) ? item.thumbnail_url : '');
+    
+    let mediaEl = '';
+    if (isVideo) {
+      const isStreamtape = item.streamtape_id || (item.original_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(item.original_url));
+      const stId = item.streamtape_id || (item.original_url && item.original_url.match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/)?.[1]);
+      const stEmbedUrl = stId ? `https://streamta.pe/e/${stId}` : (isStreamtape ? String(item.original_url).replace('streamtape.com', 'streamta.pe') : '');
+      const backupVideoUrl = item.backup_url || (!isStreamtape ? (item.original_url || item.url) : '');
+
+      if (isStreamtape && stEmbedUrl) {
+        // Streamtape is the default player in lightbox
+        mediaEl = `
+          <div class="streamtape-player-container" id="player-container-${item.id}" style="width: 100%; height: 100%; min-height: 480px; max-height: 85vh; position: relative; background: #000; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+            <iframe 
+              id="video-frame-${item.id}"
+              src="${stEmbedUrl}" 
+              width="100%" 
+              height="100%" 
+              allow="autoplay; encrypted-media; fullscreen" 
+              frameborder="0" 
+              scrolling="no"
+              style="width: 100%; height: 100%; min-height: 480px; max-height: 85vh; border: none; display: block;"
+            ></iframe>
+            ${window.renderLightboxMirrorDropdown(item.id, stId, backupVideoUrl, posterSrc, stEmbedUrl, 'mirror1')}
+          </div>
+        `;
+      } else if (backupVideoUrl) {
+        // Backup / Direct video fallback
+        mediaEl = `
+          <div class="streamtape-player-container" id="player-container-${item.id}" style="width: 100%; height: 100%; max-height: 85vh; position: relative; background: #000; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+            <video 
+              src="${backupVideoUrl}" 
+              ${posterSrc ? `poster="${posterSrc}"` : ''} 
+              controls 
+              autoplay 
+              playsinline 
+              controlsList="nodownload" 
+              oncontextmenu="return false;" 
+              style="max-width: 100%; max-height: 85vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; display: block; margin: 0 auto;"
+            ></video>
+          </div>
+        `;
+      } else {
+        mediaEl = `<video src="${mediaSrc}" ${posterSrc ? `poster="${posterSrc}"` : ''} controls autoplay playsinline controlsList="nodownload" oncontextmenu="return false;" draggable="false" style="max-width: 100%; max-height: 85vh; object-fit: contain;"></video>`;
+      }
+    } else {
+      mediaEl = `<img src="${mediaSrc}" alt="${item.caption || 'Media'}" loading="lazy" draggable="false" oncontextmenu="return false;" />`;
+    }
 
     // Fire burst container
     const fireBurst = `<div class="heart-burst" id="heart-burst"></div>`;
@@ -213,7 +258,7 @@ class Lightbox {
       </div>
       <div class="lightbox-sidebar">
         <div class="lightbox-author">
-          <img src="${item.avatar_url || '/uploads/avatars/default.svg'}" alt="${item.username || ''}" class="avatar-sm" />
+          <img src="${(item.avatar_url && !item.avatar_url.includes('default.svg')) ? item.avatar_url : ((window.Auth && Auth.getInitialsAvatar) ? Auth.getInitialsAvatar(item.username || item.subject_name || 'Creator') : '/placeholder-avatar.jpg')}" alt="${item.username || ''}" class="avatar-sm" onerror="this.onerror=null;this.src=(window.Auth && Auth.getInitialsAvatar) ? Auth.getInitialsAvatar('${item.username || item.subject_name || 'Creator'}') : '/placeholder-avatar.jpg'" />
           <a href="/profile/${item.username || ''}" class="author-name">${item.username || ''}</a>
         </div>
         ${item.title ? `<h4 class="lightbox-title" style="margin-bottom:6px; color:#fff; font-size:1.05rem;">${item.title}</h4>` : ''}
@@ -519,16 +564,22 @@ class Lightbox {
       return;
     }
 
-    listEl.innerHTML = comments.map(c => `
-      <div class="comment-item">
-        <img src="${c.avatar_url || '/uploads/avatars/default.svg'}" alt="${c.username || 'Viewer'}" class="avatar-xs" />
-        <div class="comment-body">
-          <span class="comment-author">${c.username || 'Viewer'}</span>
-          <p class="comment-text">${c.text || c.content || ''}</p>
-          <span class="comment-date">${this._formatDate(c.created_at)}</span>
+    listEl.innerHTML = comments.map(c => {
+      const author = c.username || c.guest_name || 'Viewer';
+      const fallback = (window.Auth && Auth.getInitialsAvatar) ? Auth.getInitialsAvatar(author) : '/placeholder-avatar.jpg';
+      const hasCustom = c.avatar_url && !c.avatar_url.includes('default.svg') && !c.avatar_url.includes('placeholder-avatar');
+      const avatarSrc = hasCustom ? c.avatar_url : fallback;
+      return `
+        <div class="comment-item">
+          <img src="${avatarSrc}" alt="${author}" class="avatar-xs" onerror="this.onerror=null;this.src='${fallback}'" />
+          <div class="comment-body">
+            <span class="comment-author">${author}</span>
+            <p class="comment-text">${c.text || c.content || ''}</p>
+            <span class="comment-date">${this._formatDate(c.created_at)}</span>
+          </div>
         </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
   }
 
   /**
@@ -583,10 +634,14 @@ class Lightbox {
       if (emptyMsg) emptyMsg.remove();
 
       const c = data.comment || {};
+      const commentAuthor = c.username || 'Viewer';
+      const fallback = (window.Auth && Auth.getInitialsAvatar) ? Auth.getInitialsAvatar(commentAuthor) : '/placeholder-avatar.jpg';
+      const hasCustom = c.avatar_url && !c.avatar_url.includes('default.svg') && !c.avatar_url.includes('placeholder-avatar');
+      const avatarSrc = hasCustom ? c.avatar_url : fallback;
       const newComment = document.createElement('div');
       newComment.className = 'comment-item new';
       newComment.innerHTML = `
-        <img src="${c.avatar_url || '/uploads/avatars/default.svg'}" alt="${c.username || 'Viewer'}" class="avatar-xs" />
+        <img src="${avatarSrc}" alt="${commentAuthor}" class="avatar-xs" onerror="this.onerror=null;this.src='${fallback}'" />
         <div class="comment-body">
           <span class="comment-author">${c.username || 'Viewer'}</span>
           <p class="comment-text">${c.text || c.content || text}</p>
@@ -658,3 +713,129 @@ class Lightbox {
 
 // Global instance
 window.lightbox = new Lightbox();
+
+// Normalize any Streamtape URL to the unblocked mirror streamta.pe
+window.normalizeStreamtapeEmbed = function(urlOrId) {
+  if (!urlOrId) return '';
+  const match = String(urlOrId).match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/i);
+  const id = match ? match[1] : (String(urlOrId).trim().length >= 8 && String(urlOrId).trim().length <= 32 ? String(urlOrId).trim() : '');
+  return id ? `https://streamta.pe/e/${id}` : urlOrId;
+};
+
+// Render mirror and backup selector dropdown in lightbox
+window.renderLightboxMirrorDropdown = function(mediaId, stId, backupUrl, posterUrl, streamtapeUrl, activeVal = 'mirror1') {
+  return `
+    <div class="video-provider-switch" style="position: absolute; top: 12px; right: 12px; z-index: 20;">
+      <select 
+        class="video-source-select" 
+        aria-label="Select Video Mirror or Backup"
+        onchange="window.onLightboxSourceChange(this, '${mediaId}', '${stId}', '${backupUrl}', '${posterUrl}', '${streamtapeUrl}')" 
+        style="background: rgba(15,23,42,0.88); color: #f8fafc; font-size: 11px; font-weight: 500; padding: 6px 24px 6px 10px; border: 1px solid rgba(255,255,255,0.25); border-radius: 6px; cursor: pointer; backdrop-filter: blur(6px); outline: none; appearance: none; -webkit-appearance: none; background-image: url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%2394a3b8%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E'); background-repeat: no-repeat; background-position: right 8px center; background-size: 8px auto;"
+      >
+        <option value="mirror1" ${activeVal === 'mirror1' ? 'selected' : ''} style="background: #0f172a; color: #fff;">🔄 Mirror 1 (Streamtape)</option>
+        <option value="mirror2" ${activeVal === 'mirror2' ? 'selected' : ''} style="background: #0f172a; color: #fff;">🔄 Mirror 2 (Strcloud)</option>
+        ${backupUrl ? `<option value="backup" ${activeVal === 'backup' ? 'selected' : ''} style="background: #0f172a; color: #fff;">📁 Backup (Catbox)</option>` : ''}
+      </select>
+    </div>
+  `;
+};
+
+// Handle mirror or backup source change in lightbox
+window.onLightboxSourceChange = function(selectEl, mediaId, stId, backupUrl, posterUrl, streamtapeUrl) {
+  const val = selectEl.value;
+  const container = document.getElementById(`player-container-${mediaId}`);
+  if (!container) return;
+
+  if (val === 'backup') {
+    window.fallbackToBackupVideo(mediaId, backupUrl, posterUrl, streamtapeUrl, stId);
+  } else {
+    const targetDomain = val === 'mirror2' ? 'strcloud.link' : 'streamta.pe';
+    const cleanEmbed = stId ? `https://${targetDomain}/e/${stId}` : streamtapeUrl;
+    const iframe = container.querySelector(`iframe#video-frame-${mediaId}`);
+    if (iframe) {
+      iframe.src = cleanEmbed;
+      selectEl.value = val;
+    } else {
+      window.switchToStreamtapeVideo(mediaId, cleanEmbed, backupUrl, posterUrl, stId, val);
+    }
+  }
+};
+
+// Switch Streamtape mirror between streamta.pe and strcloud.link
+window.switchStreamtapeMirror = function(mediaId, stId) {
+  const iframe = document.getElementById(`video-frame-${mediaId}`);
+  if (!iframe) return;
+  const currentSrc = iframe.src || '';
+  if (currentSrc.includes('strcloud.link')) {
+    iframe.src = `https://streamta.pe/e/${stId}`;
+  } else {
+    iframe.src = `https://strcloud.link/e/${stId}`;
+  }
+};
+
+// Helper to switch video player to secondary backup (Catbox direct)
+window.fallbackToBackupVideo = function(mediaId, backupUrl, posterUrl, streamtapeUrl, stId = '') {
+  const container = document.getElementById(`player-container-${mediaId}`);
+  if (!container || !backupUrl) return;
+
+  container.style.aspectRatio = 'unset';
+  container.style.width = '100%';
+  container.style.height = '100%';
+  container.style.maxHeight = '85vh';
+  container.style.overflow = 'hidden';
+  container.style.display = 'flex';
+  container.style.alignItems = 'center';
+  container.style.justifyContent = 'center';
+
+  container.innerHTML = `
+    <div style="width: 100%; height: 100%; max-height: 85vh; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; border-radius: 8px;">
+      <video 
+        src="${backupUrl}" 
+        ${posterUrl ? `poster="${posterUrl}"` : ''} 
+        controls 
+        autoplay 
+        playsinline 
+        controlsList="nodownload" 
+        oncontextmenu="return false;" 
+        style="max-width: 100%; max-height: 85vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; display: block; margin: 0 auto;"
+      ></video>
+      <div style="position: absolute; bottom: 12px; left: 12px; background: rgba(0,0,0,0.75); color: #10b981; font-size: 11px; padding: 4px 10px; border-radius: 4px; pointer-events: none; backdrop-filter: blur(4px);">
+        ✓ Playing via Secondary Backup (Catbox)
+      </div>
+      ${window.renderLightboxMirrorDropdown(mediaId, stId, backupUrl, posterUrl, streamtapeUrl, 'backup')}
+    </div>
+  `;
+};
+
+// Helper to switch video player to Streamtape iframe
+window.switchToStreamtapeVideo = function(mediaId, streamtapeUrl, backupUrl, posterUrl, stId = '', selectedMirror = 'mirror1') {
+  const container = document.getElementById(`player-container-${mediaId}`);
+  if (!container || !streamtapeUrl) return;
+
+  const existingVid = container.querySelector('video');
+  if (existingVid && !existingVid.paused) {
+    existingVid.pause();
+  }
+
+  const cleanEmbedUrl = window.normalizeStreamtapeEmbed(streamtapeUrl);
+  const match = cleanEmbedUrl.match(/\/e\/([a-zA-Z0-9_-]+)/);
+  const resolvedStId = stId || (match ? match[1] : '');
+  const isMirror2 = selectedMirror === 'mirror2' || String(streamtapeUrl).includes('strcloud.link');
+  const targetSrc = resolvedStId ? `https://${isMirror2 ? 'strcloud.link' : 'streamta.pe'}/e/${resolvedStId}` : cleanEmbedUrl;
+
+  container.innerHTML = `
+    <div style="position: relative; width: 100%; height: 100%; min-height: 480px; max-height: 85vh; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 8px;">
+      <iframe 
+        id="video-frame-${mediaId}"
+        src="${targetSrc}" 
+        width="100%" 
+        height="100%" 
+        allow="autoplay; encrypted-media; fullscreen" 
+        frameborder="0" 
+        scrolling="no"
+        style="width: 100%; height: 100%; min-height: 480px; max-height: 85vh; border: none; display: block;"
+      ></iframe>
+      ${window.renderLightboxMirrorDropdown(mediaId, resolvedStId, backupUrl, posterUrl, cleanEmbedUrl, isMirror2 ? 'mirror2' : 'mirror1')}
+    </div>
+  `;
+};

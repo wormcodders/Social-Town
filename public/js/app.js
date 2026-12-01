@@ -114,11 +114,15 @@ function renderMediaCard(media, index, mediaArray) {
 
   card.innerHTML = `
     <div class="card-thumb">
+      ${thumbSrc && !thumbSrc.includes('streamtape')
+        ? `<img src="${thumbSrc}" alt="${escapeHtml(media.title || 'Media')}" loading="lazy" style="width:100%;height:100%;object-fit:cover;">`
+        : ''
+      }
       ${isVideo
         ? `<div class="card-thumb-icon">
              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
            </div>`
-        : `<img src="${thumbSrc}" alt="${escapeHtml(media.title || 'Media')}" loading="lazy" style="width:100%;height:100%;object-fit:cover;">`
+        : (!thumbSrc ? `<img src="/uploads/avatars/default.svg" alt="Placeholder" style="width:100%;height:100%;object-fit:cover;">` : '')
       }
       <div class="card-overlay">
         <span class="card-overlay-stat">

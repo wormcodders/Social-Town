@@ -89,14 +89,21 @@ const Dashboard = {
 
   populateUserHeader() {
     const user = this.currentUser || {};
-    const avatarUrl = user.avatar_url || Auth.getInitialsAvatar(user.username || 'User');
+    const hasCustom = user.avatar_url && !user.avatar_url.includes('default.svg') && !user.avatar_url.includes('placeholder-avatar');
+    const avatarUrl = hasCustom ? user.avatar_url : Auth.getInitialsAvatar(user.username || 'User');
     const displayName = user.display_name || user.username || 'Creator';
     const username = '@' + (user.username || 'user');
     const bio = user.bio || 'Share and discover extraordinary photos and videos.';
 
     // Welcome card
     const welcomeAvatar = document.getElementById('welcomeAvatar');
-    if (welcomeAvatar) welcomeAvatar.src = avatarUrl;
+    if (welcomeAvatar) {
+      welcomeAvatar.src = avatarUrl;
+      welcomeAvatar.onerror = function() {
+        this.onerror = null;
+        this.src = Auth.getInitialsAvatar(user.username || 'User');
+      };
+    }
 
     const welcomeDisplayName = document.getElementById('welcomeDisplayName');
     if (welcomeDisplayName) welcomeDisplayName.textContent = displayName;
@@ -109,7 +116,13 @@ const Dashboard = {
 
     // Header mini badge
     const navUserAvatar = document.getElementById('navUserAvatar');
-    if (navUserAvatar) navUserAvatar.src = avatarUrl;
+    if (navUserAvatar) {
+      navUserAvatar.src = avatarUrl;
+      navUserAvatar.onerror = function() {
+        this.onerror = null;
+        this.src = Auth.getInitialsAvatar(user.username || 'User');
+      };
+    }
 
     const navUsername = document.getElementById('navUsername');
     if (navUsername) navUsername.textContent = displayName;
@@ -153,7 +166,13 @@ const Dashboard = {
 
     // Form inputs in Settings tab
     const settingsAvatarPreview = document.getElementById('settingsAvatarPreview');
-    if (settingsAvatarPreview) settingsAvatarPreview.src = avatarUrl;
+    if (settingsAvatarPreview) {
+      settingsAvatarPreview.src = avatarUrl;
+      settingsAvatarPreview.onerror = function() {
+        this.onerror = null;
+        this.src = Auth.getInitialsAvatar(user.username || 'User');
+      };
+    }
 
     const settingsUsername = document.getElementById('settingsUsername');
     if (settingsUsername) settingsUsername.value = user.username || '';
@@ -541,7 +560,8 @@ const Dashboard = {
   },
 
   renderUniversalProfileCard(subject) {
-    const avatar = subject.avatar_url || Auth.getInitialsAvatar(subject.name);
+    const hasCustom = subject.avatar_url && !subject.avatar_url.includes('default.svg') && !subject.avatar_url.includes('placeholder-avatar');
+    const avatar = hasCustom ? subject.avatar_url : Auth.getInitialsAvatar(subject.name);
     const isFollowing = Boolean(subject.is_following);
     const displayName = this.escapeHtml(subject.name);
     const displaySlug = this.escapeHtml(subject.slug);
@@ -586,7 +606,7 @@ const Dashboard = {
       <article class="universal-profile-card" data-id="${subject.id}" data-slug="${subject.slug}" title="Click to view ${displayName}'s profile">
         <div class="profile-card-top">
           <div class="profile-card-avatar-wrap">
-            <img src="${avatar}" alt="${displayName}" class="profile-card-avatar" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+            <img src="${avatar}" alt="${displayName}" class="profile-card-avatar" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(subject.name).replace(/'/g, "\\'")}')">
           </div>
           <div class="profile-card-meta">
             <h3 class="profile-card-name" title="${displayName}">
@@ -728,14 +748,17 @@ const Dashboard = {
       // Render top horizontal avatar ribbon
       if (followedSubjects.length > 0) {
         followedRibbon.style.display = 'flex';
-        avatarsTrack.innerHTML = followedSubjects.map(s => `
+        avatarsTrack.innerHTML = followedSubjects.map(s => {
+          const hasCustom = s.avatar_url && !s.avatar_url.includes('default.svg') && !s.avatar_url.includes('placeholder-avatar');
+          const av = hasCustom ? s.avatar_url : Auth.getInitialsAvatar(s.name);
+          return `
           <a href="/s/${s.slug}" class="followed-avatar-item" title="${this.escapeHtml(s.name)}">
             <div class="followed-avatar-ring">
-              <img src="${s.avatar_url || Auth.getInitialsAvatar(s.name)}" alt="${this.escapeHtml(s.name)}" class="followed-avatar-img" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+              <img src="${av}" alt="${this.escapeHtml(s.name)}" class="followed-avatar-img" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(s.name).replace(/'/g, "\\'")}')">
             </div>
             <span class="followed-avatar-name">${this.escapeHtml(s.name)}</span>
           </a>
-        `).join('');
+        `}).join('');
 
         // Ensure shuffle button exists in ribbon
         let shuffleBtn = document.getElementById('btnShuffleFeed');
@@ -885,7 +908,8 @@ const Dashboard = {
   },
 
   renderFeedPost(post) {
-    const avatar = post.subject_avatar || Auth.getInitialsAvatar(post.subject_name);
+    const hasCustom = post.subject_avatar && !post.subject_avatar.includes('default.svg') && !post.subject_avatar.includes('placeholder-avatar');
+    const avatar = hasCustom ? post.subject_avatar : Auth.getInitialsAvatar(post.subject_name);
     const isVideo = post.type === 'video';
     const isLiked = Boolean(post.liked_by_me);
 
@@ -894,7 +918,7 @@ const Dashboard = {
         <!-- Post Header -->
         <div class="post-header">
           <a href="/s/${post.subject_slug}" class="post-author">
-            <img src="${avatar}" alt="${this.escapeHtml(post.subject_name)}" class="post-author-avatar" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+            <img src="${avatar}" alt="${this.escapeHtml(post.subject_name)}" class="post-author-avatar" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(post.subject_name).replace(/'/g, "\\'")}')">
             <div>
               <h4 class="post-author-name">${this.escapeHtml(post.subject_name)}</h4>
               <p class="post-meta-sub">@${this.escapeHtml(post.subject_slug)} &bull; ${this.formatTimeAgo(post.created_at)}</p>
@@ -908,7 +932,13 @@ const Dashboard = {
         <!-- Post Media with Lazy Loading -->
         <div class="post-media-box">
           ${isVideo
-            ? `<video src="${post.original_url}" poster="${post.thumb_url || ''}" preload="none" controls></video>`
+            ? (() => {
+                const isValidPoster = (u) => u && typeof u === 'string' && !/\.(mp4|webm|mov)$/i.test(u) && !/streamtape\.(?:com|to|net)/i.test(u);
+                const posterUrl = isValidPoster(post.thumb_url) ? post.thumb_url : (isValidPoster(post.thumbnail_url) ? post.thumbnail_url : '');
+                return (post.backup_url || (!post.original_url?.includes('streamtape')))
+                  ? `<video src="${post.backup_url || post.original_url}" ${posterUrl ? `poster="${posterUrl}"` : ''} preload="none" controls playsinline style="width: 100%; max-height: 600px; object-fit: contain; display: block;"></video>`
+                  : `<iframe src="${post.streamtape_url || post.original_url}" width="100%" height="360" frameborder="0" allowfullscreen style="border-radius: 8px; border: none; width: 100%; aspect-ratio: 16/9;"></iframe>`;
+              })()
             : `<img src="${post.original_url}" alt="${this.escapeHtml(post.caption || post.subject_name)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">`
           }
         </div>
@@ -1127,11 +1157,12 @@ const Dashboard = {
       }
 
       list.innerHTML = recs.map(rec => {
-        const avatar = rec.avatar_url || Auth.getInitialsAvatar(rec.name);
+        const hasCustom = rec.avatar_url && !rec.avatar_url.includes('default.svg') && !rec.avatar_url.includes('placeholder-avatar');
+        const avatar = hasCustom ? rec.avatar_url : Auth.getInitialsAvatar(rec.name);
         return `
           <div class="rec-item" data-id="${rec.id}">
             <div class="rec-item-left">
-              <img src="${avatar}" alt="${this.escapeHtml(rec.name)}" class="rec-item-avatar">
+              <img src="${avatar}" alt="${this.escapeHtml(rec.name)}" class="rec-item-avatar" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(rec.name).replace(/'/g, "\\'")}')">
               <div class="rec-item-info">
                 <h4 class="rec-item-name"><a href="/s/${rec.slug}">${this.escapeHtml(rec.name)}</a></h4>
                 <p class="rec-item-sub">${rec.follower_count || 0} followers &bull; ${rec.media_count || 0} media</p>
@@ -1571,7 +1602,8 @@ const Dashboard = {
   },
 
   renderMyProfileItem(subject) {
-    const avatar = subject.avatar_url || Auth.getInitialsAvatar(subject.name);
+    const hasCustom = subject.avatar_url && !subject.avatar_url.includes('default.svg') && !subject.avatar_url.includes('placeholder-avatar');
+    const avatar = hasCustom ? subject.avatar_url : Auth.getInitialsAvatar(subject.name);
     const previews = subject.recent_media || [];
 
     const previewsHtml = previews.length > 0
@@ -1582,7 +1614,7 @@ const Dashboard = {
       <div class="my-profile-item" data-id="${subject.id}">
         <div class="my-profile-header">
           <div class="my-profile-left">
-            <img src="${avatar}" alt="${this.escapeHtml(subject.name)}" class="my-profile-avatar" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+            <img src="${avatar}" alt="${this.escapeHtml(subject.name)}" class="my-profile-avatar" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(subject.name).replace(/'/g, "\\'")}')">
             <div>
               <h4 class="my-profile-title">
                 ${this.escapeHtml(subject.name)}
@@ -1788,8 +1820,17 @@ const Dashboard = {
       const data = await res.json();
       if (captionInput) captionInput.value = '';
 
+      const uploadedCount = data.uploaded ? data.uploaded.length : (data.files?.filter(f => f.success).length || 0);
+      const errList = data.errors || [];
+
       if (typeof Toast !== 'undefined') {
-        Toast.show(`${data.files?.length || 1} media file(s) uploaded and published!`, { type: 'success' });
+        if (errList.length > 0 && uploadedCount === 0) {
+          Toast.show(errList[0].error || 'Media upload failed', { type: 'error' });
+        } else if (errList.length > 0) {
+          Toast.show(`${uploadedCount} uploaded, ${errList.length} failed: ${errList[0].error || 'Upload error'}`, { type: 'warning' });
+        } else {
+          Toast.show(`${uploadedCount || 1} media file(s) uploaded and published!`, { type: 'success' });
+        }
       }
 
       await this.loadStudioMediaList(this.activeStudioSubjectId);

@@ -205,6 +205,58 @@ body.instagram-theme {
   color: var(--text-primary);
 }
 
+.nav-redirect-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-redirect-links:empty {
+  display: none;
+}
+
+.nav-redirect-btn {
+  text-decoration: none;
+  width: 36px;
+  height: 36px;
+  padding: 6px;
+  border-radius: 50%;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  font-size: 1.15rem;
+  transition: transform 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.nav-redirect-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+
+.nav-redirect-icon-img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
+}
+
+@media (max-width: 640px) {
+  .nav-redirect-links {
+    gap: 4px;
+  }
+  .nav-redirect-btn {
+    width: 30px;
+    height: 30px;
+    padding: 4px;
+    font-size: 0.92rem;
+  }
+  .nav-redirect-icon-img {
+    width: 17px;
+    height: 17px;
+  }
+}
+
 /* ============================================
    Trending Fire Banner (Past 24 Hours)
    ============================================ */

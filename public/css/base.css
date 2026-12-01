@@ -526,10 +526,12 @@ main {
   cursor: pointer;
 }
 
-/* Allow video controls and video play overlay to receive clicks */
+/* Allow video and iframe controls and video play overlay to receive clicks */
 .has-feed-video .media-shield,
 .has-video .media-shield,
-.lightbox-media-wrap:has(video) .media-shield {
+.feed-media-wrap:has(iframe) .media-shield,
+.lightbox-media-wrap:has(video) .media-shield,
+.lightbox-media-wrap:has(iframe) .media-shield {
   pointer-events: none !important;
 }
 

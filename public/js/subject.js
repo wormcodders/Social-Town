@@ -120,7 +120,14 @@ class SubjectProfile {
 
       const data = await response.json();
       this.subject = data.subject;
-      this.media = data.media || [];
+      this.media = (data.media || []).sort((a, b) => {
+        const tA = a.created_at ? new Date(String(a.created_at).replace(' ', 'T')).getTime() : 0;
+        const tB = b.created_at ? new Date(String(b.created_at).replace(' ', 'T')).getTime() : 0;
+        if (!isNaN(tA) && !isNaN(tB) && tB !== tA) {
+          return tB - tA;
+        }
+        return (b.id || 0) - (a.id || 0);
+      });
 
       // Update page title
       document.title = `${this.subject.name} — MediaShare`;
@@ -556,7 +563,8 @@ class SubjectProfile {
   renderFeedCard(item, index = 0) {
     const isVideo = item.type === 'video' || /\.(mp4|webm|mov)$/i.test(item.url || item.original_url || '');
     const mediaUrl = item.original_url || item.url || item.thumb_url || '';
-    const posterUrl = (item.thumb_url && !/\.(mp4|webm|mov)$/i.test(item.thumb_url)) ? item.thumb_url : (item.thumbnail_url || '');
+    const isValidPoster = (u) => u && typeof u === 'string' && !/\.(mp4|webm|mov)$/i.test(u) && !/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(u);
+    const posterUrl = isValidPoster(item.thumb_url) ? item.thumb_url : (isValidPoster(item.thumbnail_url) ? item.thumbnail_url : '');
     const posterAttr = posterUrl ? `poster="${posterUrl}"` : '';
     const titleText = item.title || item.caption || '';
     const avatarSrc = this.subject.avatar_url || '/uploads/avatars/default.svg';
@@ -567,17 +575,72 @@ class SubjectProfile {
 
     let mediaHTML = '';
     if (isVideo) {
-      if (isImmediate) {
+      const isStreamtape = item.streamtape_id || (mediaUrl && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(mediaUrl));
+      const stId = item.streamtape_id || (mediaUrl && mediaUrl.match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/)?.[1]);
+      const stEmbedUrl = stId ? `https://streamta.pe/e/${stId}` : (isStreamtape ? String(mediaUrl).replace('streamtape.com', 'streamta.pe') : '');
+      const backupUrl = item.backup_url || '';
+
+      if (isStreamtape && stEmbedUrl) {
+        // Streamtape is the primary default video player on the public profile feed
         mediaHTML = `
-          <video src="${mediaUrl}" ${posterAttr} class="feed-video loaded" playsinline preload="metadata" loop controls controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture oncontextmenu="return false;" draggable="false"></video>
+          <div class="streamtape-feed-wrap" id="streamtape-feed-${item.id}" style="position: relative; width: 100%; height: 100%; min-height: 380px; max-height: 700px; background: #000; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+            ${!isImmediate ? '<div class="media-placeholder-shimmer"><i class="fas fa-film"></i></div>' : ''}
+            <iframe 
+              id="feed-iframe-${item.id}"
+              ${isImmediate ? `src="${stEmbedUrl}"` : `data-src="${stEmbedUrl}" class="lazy-media"`} 
+              width="100%" 
+              height="100%" 
+              allow="autoplay; encrypted-media; fullscreen" 
+              frameborder="0" 
+              scrolling="no"
+              loading="${isImmediate ? 'eager' : 'lazy'}"
+              style="width: 100%; height: 100%; min-height: 380px; border: none; display: block;"
+            ></iframe>
+            ${this.renderMirrorDropdown(item.id, stId, backupUrl, posterUrl, stEmbedUrl, 'mirror1')}
+          </div>
+        `;
+      } else if (backupUrl) {
+        // Backup / Direct video fallback
+        mediaHTML = `
+          ${!isImmediate ? '<div class="media-placeholder-shimmer"><i class="fas fa-film"></i></div>' : ''}
+          <video 
+            ${isImmediate ? `src="${backupUrl}"` : `data-src="${backupUrl}"`} 
+            ${posterAttr} 
+            data-backup="${backupUrl}" 
+            data-streamtape="${stEmbedUrl}" 
+            class="feed-video ${isImmediate ? 'loaded' : 'lazy-media'}" 
+            playsinline 
+            preload="${isImmediate ? 'metadata' : 'none'}" 
+            loop 
+            controls 
+            controlsList="nodownload nofullscreen noremoteplayback" 
+            disablePictureInPicture 
+            oncontextmenu="return false;" 
+            draggable="false"
+            style="width: 100%; height: 100%; max-height: 700px; object-fit: contain; display: block;"
+          ></video>
+          <div class="feed-video-play-overlay" title="Play Video">
+            <div class="video-play-circle"><i class="fas fa-play"></i></div>
+          </div>
+          ${stEmbedUrl ? `
+            <div class="video-provider-badge-wrap" style="position: absolute; top: 10px; right: 10px; z-index: 10;">
+              <button type="button" class="btn btn-sm btn-streamtape-toggle" onclick="Subject.toggleStreamtape('${item.id}', '${stEmbedUrl}', '${backupUrl}', '${posterUrl}')" style="background: rgba(15,23,42,0.85); color: #fff; font-size: 11px; padding: 4px 8px; border: 1px solid rgba(255,255,255,0.25); border-radius: 6px; cursor: pointer; backdrop-filter: blur(4px); display: flex; align-items: center; gap: 4px;">
+                <span>⚡ Streamtape</span>
+              </button>
+            </div>
+          ` : ''}
+        `;
+      } else if (isImmediate) {
+        mediaHTML = `
+          <video src="${mediaUrl}" ${posterAttr} class="feed-video loaded" playsinline preload="metadata" loop controls controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture oncontextmenu="return false;" draggable="false" style="width: 100%; height: 100%; max-height: 700px; object-fit: contain; display: block;"></video>
           <div class="feed-video-play-overlay" title="Play Video">
             <div class="video-play-circle"><i class="fas fa-play"></i></div>
           </div>
         `;
       } else {
         mediaHTML = `
-          <div class="media-placeholder-shimmer"><i class="fas fa-film"></i></div>
-          <video data-src="${mediaUrl}" ${posterAttr} class="feed-video lazy-media" playsinline preload="none" loop controls controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture oncontextmenu="return false;" draggable="false"></video>
+          ${!posterUrl ? '<div class="media-placeholder-shimmer"><i class="fas fa-film"></i></div>' : ''}
+          <video data-src="${mediaUrl}" ${posterAttr} class="feed-video ${posterUrl ? 'loaded' : 'lazy-media'}" playsinline preload="none" loop controls controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture oncontextmenu="return false;" draggable="false" style="width: 100%; height: 100%; max-height: 700px; object-fit: contain; display: block;"></video>
           <div class="feed-video-play-overlay" title="Play Video">
             <div class="video-play-circle"><i class="fas fa-play"></i></div>
           </div>
@@ -714,11 +777,22 @@ class SubjectProfile {
    */
   renderTile(item, index) {
     const isVideo = item.type === 'video' || /\.(mp4|webm|mov)$/i.test(item.url || item.original_url || '');
-    let thumbUrl = item.thumb_url || item.thumbnail_url || '';
-    if (!thumbUrl || (isVideo && /\.(mp4|webm|mov)$/i.test(thumbUrl))) {
-      thumbUrl = item.original_url || item.url || '';
+    const isValidImage = (u) => u && typeof u === 'string' && !/\.(mp4|webm|mov)$/i.test(u) && !/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(u);
+    
+    let thumbUrl = isValidImage(item.thumb_url) ? item.thumb_url : (isValidImage(item.thumbnail_url) ? item.thumbnail_url : '');
+    let isVideoFile = false;
+
+    if (!thumbUrl) {
+      if (item.backup_url && /\.(mp4|webm|mov)$/i.test(item.backup_url)) {
+        thumbUrl = item.backup_url;
+        isVideoFile = true;
+      } else if (item.original_url && /\.(mp4|webm|mov)$/i.test(item.original_url)) {
+        thumbUrl = item.original_url;
+        isVideoFile = true;
+      } else {
+        thumbUrl = item.original_url || item.url || '';
+      }
     }
-    const isVideoFile = /\.(mp4|webm|mov)$/i.test(thumbUrl);
     const placeholderColor = this.getPlaceholderColor(index);
     const titleText = item.title || item.caption || '';
 
@@ -772,6 +846,151 @@ class SubjectProfile {
           </div>
         </div>
       </article>
+    `;
+  }
+
+  /**
+   * Render mirror selector dropdown with Backup placed as the last option
+   */
+  renderMirrorDropdown(mediaId, stId, backupUrl, posterUrl, streamtapeUrl, activeVal = 'mirror1') {
+    return `
+      <div class="video-provider-badge-wrap" style="position: absolute; top: 10px; right: 10px; z-index: 20;">
+        <select 
+          class="video-source-select" 
+          aria-label="Select Video Mirror or Backup"
+          onchange="Subject.onSourceSelectChange(this, '${mediaId}', '${stId}', '${backupUrl}', '${posterUrl}', '${streamtapeUrl}')" 
+          style="background: rgba(15,23,42,0.88); color: #f8fafc; font-size: 11px; font-weight: 500; padding: 5px 24px 5px 10px; border: 1px solid rgba(255,255,255,0.25); border-radius: 6px; cursor: pointer; backdrop-filter: blur(6px); outline: none; appearance: none; -webkit-appearance: none; background-image: url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%2394a3b8%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E'); background-repeat: no-repeat; background-position: right 8px center; background-size: 8px auto;"
+        >
+          <option value="mirror1" ${activeVal === 'mirror1' ? 'selected' : ''} style="background: #0f172a; color: #fff;">🔄 Mirror 1 (Streamtape)</option>
+          <option value="mirror2" ${activeVal === 'mirror2' ? 'selected' : ''} style="background: #0f172a; color: #fff;">🔄 Mirror 2 (Strcloud)</option>
+          ${backupUrl ? `<option value="backup" ${activeVal === 'backup' ? 'selected' : ''} style="background: #0f172a; color: #fff;">📁 Backup (Catbox)</option>` : ''}
+        </select>
+      </div>
+    `;
+  }
+
+  /**
+   * Handle mirror or backup selection change in feed card
+   */
+  onSourceSelectChange(selectEl, mediaId, stId, backupUrl, posterUrl, streamtapeUrl) {
+    const val = selectEl.value;
+    const card = document.querySelector(`.ig-feed-card[data-id="${mediaId}"]`);
+    if (!card) return;
+    const mediaWrap = card.querySelector('.feed-media-wrap');
+    if (!mediaWrap) return;
+
+    if (val === 'backup') {
+      this.switchToBackup(mediaId, backupUrl, posterUrl, streamtapeUrl, stId);
+    } else {
+      const targetDomain = val === 'mirror2' ? 'strcloud.link' : 'streamta.pe';
+      const cleanEmbed = stId ? `https://${targetDomain}/e/${stId}` : streamtapeUrl;
+      const iframe = mediaWrap.querySelector(`iframe#feed-iframe-${mediaId}`);
+      if (iframe) {
+        iframe.src = cleanEmbed;
+        // Update select value in case of mirror switch
+        selectEl.value = val;
+      } else {
+        this.toggleStreamtape(mediaId, cleanEmbed, backupUrl, posterUrl, stId, val);
+      }
+    }
+  }
+
+  /**
+   * Switch feed card to Streamtape iframe player
+   */
+  toggleStreamtape(mediaId, streamtapeUrl, backupUrl, posterUrl, stId = '', selectedMirror = 'mirror1') {
+    const card = document.querySelector(`.ig-feed-card[data-id="${mediaId}"]`);
+    if (!card) return;
+    const mediaWrap = card.querySelector('.feed-media-wrap');
+    if (!mediaWrap) return;
+
+    // Pause any playing native video
+    const existingVid = mediaWrap.querySelector('video');
+    if (existingVid && !existingVid.paused) {
+      existingVid.pause();
+    }
+
+    const match = String(streamtapeUrl).match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/i);
+    const resolvedStId = stId || (match ? match[1] : '');
+    const isMirror2 = selectedMirror === 'mirror2' || String(streamtapeUrl).includes('strcloud.link');
+    const cleanEmbed = resolvedStId ? `https://${isMirror2 ? 'strcloud.link' : 'streamta.pe'}/e/${resolvedStId}` : streamtapeUrl;
+
+    mediaWrap.innerHTML = `
+      <div class="streamtape-feed-wrap" style="position: relative; width: 100%; height: 100%; min-height: 380px; max-height: 700px; background: #000; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+        <iframe 
+          id="feed-iframe-${mediaId}"
+          src="${cleanEmbed}" 
+          width="100%" 
+          height="100%" 
+          allow="autoplay; encrypted-media; fullscreen" 
+          frameborder="0" 
+          scrolling="no"
+          style="width: 100%; height: 100%; min-height: 380px; border: none; display: block;"
+        ></iframe>
+        ${this.renderMirrorDropdown(mediaId, resolvedStId, backupUrl, posterUrl, cleanEmbed, isMirror2 ? 'mirror2' : 'mirror1')}
+      </div>
+    `;
+  }
+
+  /**
+   * Switch Streamtape feed mirror between streamta.pe and strcloud.link
+   */
+  switchFeedMirror(mediaId, stId) {
+    const iframe = document.getElementById(`feed-iframe-${mediaId}`);
+    if (!iframe) return;
+    const currentSrc = iframe.src || '';
+    if (currentSrc.includes('strcloud.link')) {
+      iframe.src = `https://streamta.pe/e/${stId}`;
+    } else {
+      iframe.src = `https://strcloud.link/e/${stId}`;
+    }
+  }
+
+  /**
+   * Switch feed card to Direct / Backup HTML5 video player (contained cleanly)
+   */
+  switchToBackup(mediaId, backupUrl, posterUrl, streamtapeUrl, stId = '') {
+    const card = document.querySelector(`.ig-feed-card[data-id="${mediaId}"]`);
+    if (!card) return;
+    const mediaWrap = card.querySelector('.feed-media-wrap');
+    if (!mediaWrap) return;
+
+    const posterAttr = posterUrl ? `poster="${posterUrl}"` : '';
+
+    mediaWrap.innerHTML = `
+      <div style="position: relative; width: 100%; height: 100%; max-height: 700px; display: flex; align-items: center; justify-content: center; background: #000; overflow: hidden; border-radius: 8px;">
+        <video 
+          src="${backupUrl}" 
+          ${posterAttr} 
+          controls 
+          autoplay 
+          playsinline 
+          class="feed-video loaded" 
+          style="max-width: 100%; max-height: 700px; width: auto; height: auto; object-fit: contain; border-radius: 8px; display: block; margin: 0 auto;"
+        ></video>
+        ${this.renderMirrorDropdown(mediaId, stId, backupUrl, posterUrl, streamtapeUrl, 'backup')}
+      </div>
+    `;
+  }
+
+  /**
+   * Launch Streamtape embed player inside feed card on user play click
+   */
+  playStreamtapeInFeed(mediaId, embedUrl) {
+    const wrap = document.getElementById(`streamtape-feed-${mediaId}`);
+    if (!wrap) return;
+    const match = String(embedUrl).match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/i);
+    const cleanEmbed = match ? `https://streamta.pe/e/${match[1]}` : embedUrl;
+    wrap.innerHTML = `
+      <iframe 
+        src="${cleanEmbed}" 
+        width="100%" 
+        height="100%" 
+        allow="autoplay; encrypted-media; fullscreen" 
+        frameborder="0" 
+        scrolling="no"
+        style="width: 100%; height: 100%; min-height: 360px; max-height: 700px; border: none; display: block;"
+      ></iframe>
     `;
   }
 
@@ -1095,7 +1314,7 @@ class SubjectProfile {
     });
 
     document.querySelectorAll('.feed-media-wrap').forEach(wrap => {
-      if (!wrap.classList.contains('media-loaded')) {
+      if (wrap.querySelector('.lazy-media')) {
         this._feedLazyObserver.observe(wrap);
       }
     });
@@ -1110,34 +1329,42 @@ class SubjectProfile {
     if (!src) return;
 
     if (el.tagName === 'IMG') {
-      const realImg = new Image();
-      realImg.src = src;
-      realImg.onload = () => {
-        el.src = src;
+      el.src = src;
+      el.removeAttribute('data-src');
+      const onDone = () => {
         el.classList.add('loaded');
         wrap?.classList.add('media-loaded');
       };
-      realImg.onerror = () => {
-        el.src = src;
-        wrap?.classList.add('media-loaded');
-      };
-      el.removeAttribute('data-src');
+      if (el.complete && el.naturalWidth > 0) {
+        onDone();
+      } else {
+        el.onload = onDone;
+        el.onerror = onDone;
+      }
     } else if (el.tagName === 'VIDEO') {
       el.src = src;
       el.preload = 'metadata';
-      el.addEventListener('loadeddata', () => {
+      el.removeAttribute('data-src');
+      const onVideoDone = () => {
         el.classList.add('loaded');
         wrap?.classList.add('media-loaded');
-      }, { once: true });
-      el.addEventListener('error', () => {
-        wrap?.classList.add('media-loaded');
-      }, { once: true });
-      el.removeAttribute('data-src');
+      };
+      el.addEventListener('loadeddata', onVideoDone, { once: true });
+      el.addEventListener('error', onVideoDone, { once: true });
 
       // Track newly loaded video in scroll auto-pause observer
       if (this._videoObserver) {
         this._videoObserver.observe(el);
       }
+    } else if (el.tagName === 'IFRAME') {
+      el.src = src;
+      el.removeAttribute('data-src');
+      const onIframeDone = () => {
+        el.classList.add('loaded');
+        wrap?.classList.add('media-loaded');
+      };
+      el.onload = onIframeDone;
+      el.onerror = onIframeDone;
     }
   }
 
@@ -1341,6 +1568,7 @@ class SubjectProfile {
 
 // Global instance
 const Subject = new SubjectProfile();
+window.Subject = Subject;
 
 document.addEventListener('DOMContentLoaded', () => {
   Subject.init();

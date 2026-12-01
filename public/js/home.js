@@ -147,6 +147,52 @@ class HomePage {
       const footerTextEl = document.getElementById('footer-text') || document.querySelector('.footer p');
       if (footerTextEl) footerTextEl.textContent = s.footer_text;
     }
+
+    // Top-right Redirect Buttons (right before Home button)
+    this.renderRedirectLinks(s.redirect_links);
+  }
+
+  /**
+   * Render configurable URL redirect icon buttons before the Home button
+   */
+  renderRedirectLinks(links) {
+    let container = document.getElementById('nav-redirect-links');
+    if (!container) {
+      const navActions = document.querySelector('.nav-actions');
+      const homeBtn = navActions?.querySelector('a.nav-btn[title="Home"]');
+      if (navActions && homeBtn) {
+        container = document.createElement('div');
+        container.id = 'nav-redirect-links';
+        container.className = 'nav-redirect-links';
+        navActions.insertBefore(container, homeBtn);
+      }
+    }
+    if (!container) return;
+
+    const list = Array.isArray(links) ? links : [];
+    const safeLinks = list.filter(item => {
+      if (!item || typeof item.url !== 'string') return false;
+      const u = item.url.trim();
+      if (!u || /^(?:javascript|vbscript|file|data):/i.test(u)) return false;
+      return /^https?:\/\//i.test(u) || (u.startsWith('/') && !u.startsWith('//'));
+    });
+
+    container.innerHTML = safeLinks.map(item => {
+      const url = this.escapeHtml(item.url.trim());
+      const label = this.escapeHtml(item.label || 'Visit site');
+      const newTabAttrs = item.new_tab !== false ? ' target="_blank" rel="noopener noreferrer"' : '';
+
+      let iconHtml = '';
+      const rawIconUrl = typeof item.icon_url === 'string' ? item.icon_url.trim() : '';
+      if (rawIconUrl && !/^(?:javascript|vbscript|file):/i.test(rawIconUrl)) {
+        iconHtml = `<img src="${this.escapeHtml(rawIconUrl)}" alt="${label}" class="nav-redirect-icon-img">`;
+      } else {
+        const iconCls = /^[a-z0-9\s-]{2,60}$/i.test(item.icon || '') ? item.icon.trim() : 'fas fa-external-link-alt';
+        iconHtml = `<i class="${this.escapeHtml(iconCls)}" aria-hidden="true"></i>`;
+      }
+
+      return `<a href="${url}" class="nav-btn nav-redirect-btn" title="${label}" aria-label="${label}"${newTabAttrs}>${iconHtml}</a>`;
+    }).join('');
   }
 
   /**

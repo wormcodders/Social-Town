@@ -72,6 +72,15 @@ function errorHandler(err, req, res, next) {
     ? 'Internal server error'
     : err.message || 'Internal server error';
 
+  if (statusCode >= 500) {
+    try {
+      const { logSystemError } = require('../db');
+      if (typeof logSystemError === 'function') {
+        logSystemError('server', err.message || 'Internal server error', err.stack, req?.originalUrl || '');
+      }
+    } catch (_) {}
+  }
+
   res.status(statusCode).json({
     error: message,
     ...(config.NODE_ENV !== 'production' && { stack: err.stack }),

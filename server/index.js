@@ -16,6 +16,19 @@ app.use(helmet({
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com"],
       scriptSrc: ["'self'", "'unsafe-inline'"],
       scriptSrcAttr: ["'unsafe-inline'"],
+      frameSrc: [
+        "'self'",
+        "https://streamta.pe",
+        "https://*.streamta.pe",
+        "https://strcloud.link",
+        "https://*.strcloud.link",
+        "https://streamtape.com",
+        "https://*.streamtape.com",
+        "https://streamtape.to",
+        "https://*.streamtape.to",
+        "https://streamtape.net",
+        "https://*.streamtape.net"
+      ],
       imgSrc: [
         "'self'",
         "data:",
@@ -26,6 +39,12 @@ app.use(helmet({
         "https://catbox.moe",
         "https://*.catbox.moe",
         "https://files.catbox.moe",
+        "https://streamta.pe",
+        "https://*.streamta.pe",
+        "https://strcloud.link",
+        "https://*.strcloud.link",
+        "https://streamtape.com",
+        "https://*.streamtape.com",
         "https://*.supabase.co",
         "https://images.unsplash.com"
       ],
@@ -36,7 +55,13 @@ app.use(helmet({
         "https://*.catbox.moe",
         "https://files.catbox.moe",
         "https://imglink.cc",
-        "https://*.imglink.cc"
+        "https://*.imglink.cc",
+        "https://streamta.pe",
+        "https://*.streamta.pe",
+        "https://strcloud.link",
+        "https://*.strcloud.link",
+        "https://streamtape.com",
+        "https://*.streamtape.com"
       ],
       connectSrc: [
         "'self'",
@@ -45,6 +70,12 @@ app.use(helmet({
         "https://catbox.moe",
         "https://*.catbox.moe",
         "https://files.catbox.moe",
+        "https://streamta.pe",
+        "https://*.streamta.pe",
+        "https://strcloud.link",
+        "https://*.strcloud.link",
+        "https://streamtape.com",
+        "https://*.streamtape.com",
         "https://*.supabase.co",
         "https://api-inference.huggingface.co",
         "https://*.hf.space"

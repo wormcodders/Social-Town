@@ -69,6 +69,135 @@ async function convertToJpg(buffer, originalName = 'image.jpg', options = {}) {
 }
 
 /**
+ * Remove a connected outer plain-white background from an opaque RGBA pixel buffer
+ * using border flood-fill, leaving interior white shapes untouched.
+ */
+function stripConnectedWhiteBackground(raw, width, height) {
+  const isNearWhite = (idx) => {
+    const r = raw[idx];
+    const g = raw[idx + 1];
+    const b = raw[idx + 2];
+    const a = raw[idx + 3];
+    return a > 200 && r >= 240 && g >= 240 && b >= 240;
+  };
+
+  // Skip if image already uses transparency at any corner
+  const cornerCoords = [
+    [0, 0],
+    [width - 1, 0],
+    [0, height - 1],
+    [width - 1, height - 1],
+  ];
+  let transparentCorners = 0;
+  let whiteCorners = 0;
+  for (const [cx, cy] of cornerCoords) {
+    const idx = (cy * width + cx) * 4;
+    if (raw[idx + 3] < 200) transparentCorners++;
+    else if (isNearWhite(idx)) whiteCorners++;
+  }
+  if (transparentCorners > 0 || whiteCorners < 2) {
+    return false;
+  }
+
+  const visited = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let head = 0;
+  let tail = 0;
+
+  const tryEnqueue = (x, y) => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return;
+    const pos = y * width + x;
+    if (visited[pos]) return;
+    const idx = pos * 4;
+    if (isNearWhite(idx)) {
+      visited[pos] = 1;
+      queue[tail++] = pos;
+    }
+  };
+
+  // Seed flood-fill from all four outer borders
+  for (let x = 0; x < width; x++) {
+    tryEnqueue(x, 0);
+    tryEnqueue(x, height - 1);
+  }
+  for (let y = 0; y < height; y++) {
+    tryEnqueue(0, y);
+    tryEnqueue(width - 1, y);
+  }
+
+  while (head < tail) {
+    const pos = queue[head++];
+    const idx = pos * 4;
+    raw[idx + 3] = 0;
+
+    const x = pos % width;
+    const y = (pos - x) / width;
+    tryEnqueue(x + 1, y);
+    tryEnqueue(x - 1, y);
+    tryEnqueue(x, y + 1);
+    tryEnqueue(x, y - 1);
+  }
+
+  return tail > 0;
+}
+
+/**
+ * Convert an uploaded icon (PNG, WebP, GIF, SVG, etc.) into a crisp transparent PNG (.png) buffer
+ * without flattening onto a white background.
+ */
+async function convertToTransparentPng(buffer, originalName = 'icon.png', options = {}) {
+  const size = options.size || 256;
+  const ext = path.extname(originalName).toLowerCase();
+  const inputOptions = ext === '.svg' ? { density: 300 } : {};
+
+  const { data: raw, info } = await sharp(buffer, inputOptions)
+    .ensureAlpha()
+    .resize(size, size, {
+      fit: options.fit || 'inside',
+      withoutEnlargement: ext === '.svg' ? false : true,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  stripConnectedWhiteBackground(raw, info.width, info.height);
+
+  const convertedBuffer = await sharp(raw, {
+    raw: { width: info.width, height: info.height, channels: 4 },
+  })
+    .png({ compressionLevel: 9, palette: false })
+    .toBuffer();
+
+  const baseName = path.basename(originalName, path.extname(originalName)) || 'icon';
+  const pngFilename = `${baseName}.png`;
+
+  return {
+    buffer: convertedBuffer,
+    filename: pngFilename,
+    mimeType: 'image/png',
+    width: info.width,
+    height: info.height,
+  };
+}
+
+/**
+ * Save a transparent PNG icon directly to local uploads/avatars/ without white background flattening.
+ */
+async function processTransparentIcon(buffer, originalName = 'icon.png') {
+  const finalFilename = generateFilename(originalName, 'icon-', '.png');
+  const dir = path.join(config.UPLOADS_DIR, 'avatars');
+  const { buffer: pngBuffer, width, height } = await convertToTransparentPng(buffer, originalName, { size: 256 });
+
+  await fs.promises.writeFile(path.join(dir, finalFilename), pngBuffer);
+  return {
+    filename: finalFilename,
+    url: `/uploads/avatars/${finalFilename}`,
+    width,
+    height,
+  };
+}
+
+/**
  * Process and save image to local memory/disk in JPG format only
  * @param {Buffer} buffer - Image buffer
  * @param {string} type - 'original', 'thumb', 'avatar'
@@ -203,7 +332,9 @@ function isValidVideoType(mimetype) {
 
 module.exports = {
   convertToJpg,
+  convertToTransparentPng,
   processImage,
+  processTransparentIcon,
   deleteFile,
   getImageInfo,
   isValidImageType,

@@ -151,6 +151,58 @@ function generateSafeBaseSlug(name) {
   return base.slice(0, 80);
 }
 
+/**
+ * Normalize & validate an array (or JSON string) of navbar redirect links.
+ * Enforces safe http/https/relative URLs and sanitized FontAwesome icon classes / image URLs.
+ */
+function sanitizeRedirectLinks(input) {
+  let list = input;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+
+  const sanitized = [];
+  for (const item of list.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+
+    let rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
+    if (!rawUrl) continue;
+
+    // Block dangerous URI schemes
+    if (/^(?:javascript|vbscript|file|data):/i.test(rawUrl)) continue;
+
+    // Prepend https:// if user entered a bare domain (no protocol, no leading '/')
+    if (!rawUrl.startsWith('/') && !/^https?:\/\//i.test(rawUrl)) {
+      if (rawUrl.includes(':') && !/^[^/]+:\d+/.test(rawUrl)) {
+        continue; // unknown scheme
+      }
+      rawUrl = `https://${rawUrl}`;
+    }
+
+    if (!isSafeUrl(rawUrl)) continue;
+
+    const rawIcon = typeof item.icon === 'string' ? item.icon.trim() : '';
+    const safeIcon = /^[a-z0-9\s-]{2,60}$/i.test(rawIcon) ? rawIcon : 'fas fa-external-link-alt';
+
+    const rawIconUrl = typeof item.icon_url === 'string' ? item.icon_url.trim() : '';
+    const safeIconUrl = (rawIconUrl && isSafeUrl(rawIconUrl)) ? rawIconUrl.slice(0, 2048) : '';
+
+    sanitized.push({
+      label: sanitizeText(item.label || '', 60) || 'External Link',
+      url: rawUrl.slice(0, 2048),
+      icon: safeIcon,
+      icon_url: safeIconUrl,
+      new_tab: item.new_tab !== false && item.new_tab !== 0 && item.new_tab !== 'false',
+    });
+  }
+  return sanitized;
+}
+
 // ============================================
 // ZOD VALIDATION SCHEMAS
 // ============================================
@@ -305,6 +357,7 @@ module.exports = {
   isSafeUrl,
   isReservedUsername,
   generateSafeBaseSlug,
+  sanitizeRedirectLinks,
   
   // Schemas
   registerSchema,
