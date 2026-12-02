@@ -2627,9 +2627,9 @@
                     <span style="font-weight: 600; color: ${isCatboxReady ? '#10b981' : '#ef4444'};">
                       📁 Catbox.moe: ${isCatboxReady ? '✓ Ready' : '⚠️ Failed'}
                     </span>
-                    ${!isCatboxReady && hasLocalBackup ? `
-                      <button type="button" onclick="retrySubjectMediaUpload(${media.id}, 'catbox')" style="font-size: 11px; padding: 3px 8px; background: #ef4444; color: #fff; border: none; border-radius: 4px; cursor: pointer;">
-                        ↻ Retry Catbox
+                    ${!isCatboxReady ? `
+                      <button type="button" onclick="retrySubjectMediaUpload(${media.id}, 'catbox', ${hasLocalBackup})" style="font-size: 11px; padding: 3px 8px; background: #ef4444; color: #fff; border: none; border-radius: 4px; cursor: pointer;">
+                        ↻ ${hasLocalBackup ? 'Retry Catbox' : 'Upload to Catbox from PC'}
                       </button>
                     ` : ''}
                   </div>
@@ -2637,7 +2637,11 @@
                     <div style="word-break: break-all; font-size: 11px; margin-top: 4px;">
                       <a href="${catboxUrl}" target="_blank" rel="noopener noreferrer" style="color: var(--primary); text-decoration: underline;">${catboxUrl}</a>
                     </div>
-                  ` : ''}
+                  ` : `
+                    <div style="font-size: 11px; color: #f87171; margin-top: 4px;">
+                      ${hasLocalBackup ? 'Failed after 3 retries.' : 'Failed after 3 retries. Streamtape has no direct download link — click above to select & upload from your computer.'}
+                    </div>
+                  `}
                 </div>
               ` : `
                 <div style="word-break: break-all;">
@@ -2655,8 +2659,8 @@
             </div>
           </div>
           <div style="display: flex; justify-content: flex-end; gap: 0.5rem; padding: 1rem 1.25rem; border-top: 1px solid var(--border);">
-            ${isDualFailed ? `
-              <button type="button" onclick="retrySubjectMediaUpload(${media.id}, 'all')" style="padding: 0.5rem 1rem; border-radius: 6px; background: #b91c1c; color: #fff; border: none; cursor: pointer; font-size: 0.85rem; font-weight: 500; margin-right: auto;">
+            ${isDualFailed && hasLocalBackup ? `
+              <button type="button" onclick="retrySubjectMediaUpload(${media.id}, 'all', true)" style="padding: 0.5rem 1rem; border-radius: 6px; background: #b91c1c; color: #fff; border: none; cursor: pointer; font-size: 0.85rem; font-weight: 500; margin-right: auto;">
                 ↻ Retry Both Providers
               </button>
             ` : ''}
@@ -2674,8 +2678,63 @@
       });
     }
 
-    async function retrySubjectMediaUpload(mediaId, provider = 'all') {
+    async function retrySubjectMediaUpload(mediaId, provider = 'all', hasLocalBackup = false) {
       const btn = event?.currentTarget;
+
+      // In cloud mode without local copy, retrying Catbox opens a local-computer file picker dialog
+      if (provider === 'catbox' && !hasLocalBackup) {
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = 'video/mp4,video/webm,video/quicktime,video/*';
+        fileInput.onchange = async () => {
+          const file = fileInput.files?.[0];
+          if (!file) return;
+
+          let originalBtnHtml = '';
+          if (btn) {
+            originalBtnHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<span style="display:inline-block; width:10px; height:10px; border:2px solid currentColor; border-top-color:transparent; border-radius:50%; animation:spin 0.6s linear infinite; margin-right:4px;"></span> Uploading...`;
+          }
+
+          showToast(`Uploading "${file.name}" to Catbox.moe (up to 3 retries)...`, 'info');
+          try {
+            const formData = new FormData();
+            formData.append('provider', 'catbox');
+            formData.append('file', file);
+
+            const headers = {};
+            if (state.user?.token) {
+              headers['Authorization'] = `Bearer ${state.user.token}`;
+            }
+
+            const resp = await fetch(`/api/admin/media/${mediaId}/retry-upload`, {
+              method: 'POST',
+              headers,
+              credentials: 'include',
+              body: formData
+            });
+            const res = await resp.json().catch(() => ({}));
+
+            if (resp.ok && res && res.success) {
+              showToast(res.message || 'Uploaded to Catbox.moe successfully!', 'success');
+              await loadMedia(mediaPagination.page, mediaPagination.limit);
+              showSubjectMediaDetail(mediaId);
+            } else {
+              throw new Error(res?.error || 'Catbox upload failed after 3 attempts');
+            }
+          } catch (err) {
+            showToast('Catbox upload error: ' + err.message, 'error');
+            if (btn) {
+              btn.disabled = false;
+              btn.innerHTML = originalBtnHtml;
+            }
+          }
+        };
+        fileInput.click();
+        return;
+      }
+
       let originalBtnHtml = '';
       if (btn) {
         originalBtnHtml = btn.innerHTML;

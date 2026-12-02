@@ -1207,20 +1207,13 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
                 }
 
                 if (streamtapeStatus === 'ready' && catboxStatus === 'failed') {
-                  if (streamtapeId) {
-                    await cloudStorage.deleteFromStreamtape(streamtapeId).catch(() => {});
-                  }
-                  const errMsg = `Video upload failed for "${filename}": Catbox.moe failed after 3 retries (cannot replicate back from Streamtape when cloud storage is enabled).`;
-                  console.error(`[User Media Upload] ${errMsg}`);
-                  logSystemError('upload', errMsg, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/user/my-subjects/${subjectId}/media`);
-                  files.push({ error: errMsg, filename });
-                  fileCount++;
-                  resolveFile();
-                  return;
+                  // Keep Streamtape upload; report Catbox error (user can upload from computer via Retry Catbox)
+                  warning = `Video uploaded to Streamtape, but Catbox.moe failed after 3 retries (${dualRes.catbox_error || 'Upload error'}).`;
+                  logSystemError('upload', warning, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/user/my-subjects/${subjectId}/media`);
                 }
 
                 if (streamtapeStatus === 'failed' && catboxStatus === 'ready') {
-                  warning = `Video uploaded to Catbox.moe, but Streamtape failed after 3 retries.`;
+                  warning = `Video uploaded to Catbox.moe, but Streamtape failed after 3 retries (${dualRes.streamtape_error || 'Upload error'}).`;
                   logSystemError('upload', warning, { filename, streamtapeError: dualRes.streamtape_error, catboxUrl: backupUrl }, `/api/user/my-subjects/${subjectId}/media`);
                 }
               } else {

@@ -1121,20 +1121,13 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
               }
 
               if (streamtapeStatus === 'ready' && catboxStatus === 'failed') {
-                if (streamtapeId) {
-                  await cloudStorage.deleteFromStreamtape(streamtapeId).catch(() => {});
-                }
-                const errMsg = `Video upload failed for "${filename}": Catbox.moe failed after 3 retries (cannot replicate back from Streamtape when cloud storage is enabled).`;
-                console.error(`[Media Upload] ${errMsg}`);
-                logSystemError('upload', errMsg, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/admin/subjects/${id}/media`);
-                files.push({ error: errMsg, filename });
-                fileCount++;
-                resolveFile();
-                return;
+                // Keep Streamtape upload; user can upload local file to Catbox via Retry Catbox dialog
+                warning = `Video uploaded to Streamtape, but Catbox.moe failed after 3 retries (${dualRes.catbox_error || 'Upload error'}). Open Media Preview and click Retry Catbox to upload from your computer.`;
+                logSystemError('upload', warning, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/admin/subjects/${id}/media`);
               }
 
               if (streamtapeStatus === 'failed' && catboxStatus === 'ready') {
-                warning = `Video uploaded to Catbox.moe, but Streamtape failed after 3 retries. You can retry Streamtape from Media Preview (replicates directly from Catbox.moe).`;
+                warning = `Video uploaded to Catbox.moe, but Streamtape failed after 3 retries (${dualRes.streamtape_error || 'Upload error'}). You can retry Streamtape from Media Preview (replicates directly from Catbox.moe).`;
                 logSystemError('upload', warning, { filename, streamtapeError: dualRes.streamtape_error, catboxUrl: backupUrl }, `/api/admin/subjects/${id}/media`);
               }
             } else {
@@ -1365,10 +1358,86 @@ router.delete('/media/:id', adminAuth, asyncHandler(async (req, res) => {
   res.json({ message, cloud_deleted: delResult ? delResult.cloud_deleted : true });
 }));
 
-// Retry upload for a failed cloud video provider (replicates directly from Catbox.moe to Streamtape in cloud mode)
+/**
+ * Parse multipart/form-data video retry upload directly into memory (never writes to disk).
+ */
+function parseMultipartVideoRetry(req) {
+  return new Promise((resolve, reject) => {
+    const Busboy = require('busboy');
+    const { isValidVideoType } = require('../utils/upload');
+    const bb = Busboy({
+      headers: req.headers,
+      limits: { files: 1, fileSize: 100 * 1024 * 1024 }
+    });
+
+    let provider = 'catbox';
+    let fileBuffer = null;
+    let filename = 'video.mp4';
+    let mimeType = 'video/mp4';
+    let invalidError = null;
+    const filePromises = [];
+
+    bb.on('field', (name, val) => {
+      if (name === 'provider' && val) {
+        provider = String(val).trim().toLowerCase();
+      }
+    });
+
+    bb.on('file', (fieldname, file, info) => {
+      filename = info.filename || 'video.mp4';
+      mimeType = info.mimeType || 'video/mp4';
+      const path = require('path');
+      const ext = path.extname(filename).toLowerCase();
+      const videoExts = ['.mp4', '.mov', '.webm', '.m4v', '.mkv', '.avi'];
+      if (!isValidVideoType(mimeType) && !videoExts.includes(ext)) {
+        invalidError = new Error('Invalid video file type');
+        file.resume();
+        return;
+      }
+      const chunks = [];
+      file.on('data', c => chunks.push(c));
+      filePromises.push(new Promise(resFile => {
+        file.on('end', () => {
+          fileBuffer = Buffer.concat(chunks);
+          resFile();
+        });
+      }));
+    });
+
+    bb.on('error', reject);
+    let done = false;
+    async function onDone() {
+      if (done) return;
+      done = true;
+      await Promise.all(filePromises);
+      if (invalidError) return reject(invalidError);
+      resolve({ provider, fileBuffer, filename, mimeType });
+    }
+    bb.on('finish', onDone);
+    bb.on('close', onDone);
+    req.pipe(bb);
+  });
+}
+
+// Retry upload for a failed cloud video provider:
+// - Streamtape retry: replicates directly from Catbox.moe URL
+// - Catbox retry: accepts direct local-computer file upload (multipart/form-data) in memory without saving to server disk
 router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { provider = 'streamtape' } = req.body || {};
+  const isMultipart = Boolean(req.headers['content-type'] && req.headers['content-type'].includes('multipart/form-data'));
+
+  let provider = (req.body && req.body.provider) || 'streamtape';
+  let uploadedBuffer = null;
+  let uploadedFilename = null;
+  let uploadedMime = 'video/mp4';
+
+  if (isMultipart) {
+    const parsed = await parseMultipartVideoRetry(req);
+    provider = parsed.provider || 'catbox';
+    uploadedBuffer = parsed.fileBuffer;
+    uploadedFilename = parsed.filename;
+    uploadedMime = parsed.mimeType;
+  }
 
   const media = await dbGet('SELECT * FROM media WHERE id = ?', [id]);
   if (!media) {
@@ -1385,28 +1454,11 @@ router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) 
   const subjectName = subject?.name || '';
 
   const catboxDirect = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
-  let filename = (catboxDirect ? catboxDirect.split('/').pop() : null) || 'video.mp4';
+  let filename = uploadedFilename || (catboxDirect ? catboxDirect.split('/').pop() : null) || 'video.mp4';
 
-  // In cloud mode, never rely on local copies: only replicate Catbox.moe -> Streamtape
-  if (useCloud) {
-    if (provider === 'catbox') {
-      return res.status(400).json({
-        success: false,
-        error: 'Cannot replicate to Catbox.moe from Streamtape when cloud storage is enabled. Please re-upload the video.'
-      });
-    }
-
-    if (!catboxDirect || !/^https?:\/\//i.test(catboxDirect)) {
-      return res.status(400).json({
-        success: false,
-        error: 'No Catbox.moe file URL found to replicate to Streamtape. Please upload the video again.'
-      });
-    }
-  }
-
-  // In local storage mode only, allow reading local disk copy if present
+  // In local storage mode only, allow reading existing local disk copy if present and no multipart file was sent
   let localBuffer = null;
-  if (!useCloud) {
+  if (!useCloud && !uploadedBuffer) {
     const fs = require('fs');
     const path = require('path');
     const config = require('../config');
@@ -1428,13 +1480,22 @@ router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) 
         }
       }
     }
+  }
 
-    if (!localBuffer && !catboxDirect) {
-      return res.status(400).json({
-        success: false,
-        error: 'Original video file is no longer available to re-upload. Please upload the file again.'
-      });
-    }
+  // Validate source availability without saving anything to server disk
+  if (provider === 'catbox' && !uploadedBuffer && !localBuffer) {
+    return res.status(400).json({
+      success: false,
+      requiresFileUpload: true,
+      error: 'Streamtape does not provide a direct download link. Please select the video file from your computer to upload to Catbox.moe.'
+    });
+  }
+
+  if (provider === 'streamtape' && !catboxDirect && !uploadedBuffer && !localBuffer) {
+    return res.status(400).json({
+      success: false,
+      error: 'No Catbox.moe file URL found to replicate to Streamtape. Please upload the video again.'
+    });
   }
 
   const results = {};
@@ -1449,9 +1510,12 @@ router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) 
   // Retry Streamtape: replicate directly from Catbox.moe URL when available (no local copy)
   if (provider === 'streamtape' || provider === 'all') {
     try {
-      const stRes = catboxDirect
-        ? await cloudStorage.replicateCatboxToStreamtape(catboxDirect, filename)
-        : await cloudStorage.uploadVideoToStreamtape(localBuffer, filename, 'video/mp4', null, null, 3);
+      let stRes = null;
+      if (catboxDirect) {
+        stRes = await cloudStorage.replicateCatboxToStreamtape(catboxDirect, filename);
+      } else if (uploadedBuffer || localBuffer) {
+        stRes = await cloudStorage.uploadVideoToStreamtape(uploadedBuffer || localBuffer, filename, uploadedMime, null, null, 3);
+      }
 
       if (stRes && stRes.id) {
         newStreamtapeId = stRes.id;
@@ -1462,14 +1526,15 @@ router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) 
     } catch (stErr) {
       stStatus = 'failed';
       results.streamtape = { success: false, error: stErr.message };
-      logSystemError('upload', `Streamtape retry from Catbox failed for media #${id}: ${stErr.message}`, { mediaId: id, catboxDirect }, `/api/admin/media/${id}/retry-upload`);
+      logSystemError('upload', `Streamtape retry failed for media #${id}: ${stErr.message}`, { mediaId: id, catboxDirect }, `/api/admin/media/${id}/retry-upload`);
     }
   }
 
-  // Retry Catbox only allowed when localBuffer exists (non-cloud mode)
-  if ((provider === 'catbox' || provider === 'all') && localBuffer) {
+  // Retry Catbox using uploaded multipart file from user's computer (or legacy localBuffer in non-cloud mode)
+  const catboxSourceBuffer = uploadedBuffer || localBuffer;
+  if ((provider === 'catbox' || provider === 'all') && catboxSourceBuffer) {
     try {
-      const cbRes = await cloudStorage.uploadVideoToCatbox(localBuffer, filename, null, 3);
+      const cbRes = await cloudStorage.uploadVideoToCatbox(catboxSourceBuffer, filename, null, 3, uploadedMime);
       if (cbRes && cbRes.url) {
         newCatboxId = cbRes.filename;
         newBackupUrl = cbRes.url;
@@ -1479,13 +1544,15 @@ router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) 
     } catch (cbErr) {
       cbStatus = 'failed';
       results.catbox = { success: false, error: cbErr.message };
+      logSystemError('upload', `Catbox retry failed for media #${id}: ${cbErr.message}`, { mediaId: id, filename }, `/api/admin/media/${id}/retry-upload`);
     }
   }
 
-  // Ensure cloud poster exists if missing (only if we already have an in-memory buffer or fetch Catbox in memory)
-  if (!newThumbUrl && (localBuffer || catboxDirect)) {
+  // Ensure cloud poster exists if missing (only via in-memory buffer or Catbox URL; never saved locally)
+  const thumbSource = uploadedBuffer || localBuffer;
+  if (!newThumbUrl && (thumbSource || catboxDirect)) {
     try {
-      let thumbBuf = localBuffer;
+      let thumbBuf = thumbSource;
       if (!thumbBuf && catboxDirect) {
         const resp = await fetch(catboxDirect);
         if (resp.ok) thumbBuf = Buffer.from(await resp.arrayBuffer());

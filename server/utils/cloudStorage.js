@@ -180,15 +180,78 @@ async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = '
 }
 
 /**
+ * Post a binary multipart upload directly to Catbox.moe with explicit Content-Length and browser headers.
+ */
+function uploadBufferToCatbox(buffer, filename = 'video.mp4', userhash = '', mimetype = 'video/mp4') {
+  return new Promise((resolve, reject) => {
+    const boundary = '----CatboxFormBoundary' + Math.random().toString(36).substring(2) + Date.now().toString(36);
+    const cleanFilename = path.basename(filename || 'video.mp4').replace(/["\r\n]/g, '') || 'video.mp4';
+    const cleanMime = mimetype || 'video/mp4';
+
+    const parts = [
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="reqtype"\r\n\r\nfileupload\r\n`),
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="userhash"\r\n\r\n${userhash}\r\n`),
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="fileToUpload"; filename="${cleanFilename}"\r\nContent-Type: ${cleanMime}\r\n\r\n`),
+      buffer,
+      Buffer.from(`\r\n--${boundary}--\r\n`)
+    ];
+
+    const contentLength = parts.reduce((sum, p) => sum + p.length, 0);
+
+    const req = https.request({
+      hostname: 'catbox.moe',
+      port: 443,
+      path: '/user/api.php',
+      method: 'POST',
+      headers: {
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'Content-Length': contentLength,
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+        'Origin': 'https://catbox.moe',
+        'Referer': 'https://catbox.moe/',
+        'Accept': '*/*',
+        'Connection': 'close'
+      },
+      timeout: 300000 // 5 minutes
+    }, res => {
+      let body = '';
+      res.on('data', chunk => body += chunk);
+      res.on('end', () => {
+        const trimmed = body.trim();
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          return reject(new Error(`Catbox API returned ${res.statusCode}: ${trimmed.slice(0, 250)}`));
+        }
+        if (!trimmed.startsWith('http')) {
+          return reject(new Error(`Catbox upload failed with response: ${trimmed.slice(0, 200)}`));
+        }
+        resolve(trimmed);
+      });
+    });
+
+    req.on('error', err => reject(new Error(`Catbox network error: ${err.message}`)));
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Catbox upload timed out'));
+    });
+
+    for (const part of parts) {
+      req.write(part);
+    }
+    req.end();
+  });
+}
+
+/**
  * Upload a video to Catbox.moe with 3-attempt automatic retry (Authenticated userhash required)
  * 
  * @param {Buffer} buffer - Video file buffer
  * @param {string} filename - Filename (e.g. video.mp4)
  * @param {string} [customUserhash] - Optional userhash override
  * @param {number} [maxRetries=3] - Number of retries on failure before throwing error
+ * @param {string} [mimetype='video/mp4'] - Video MIME type
  * @returns {Promise<{success: boolean, url: string, filename: string}>}
  */
-async function uploadVideoToCatbox(buffer, filename = 'video.mp4', customUserhash = null, maxRetries = 3) {
+async function uploadVideoToCatbox(buffer, filename = 'video.mp4', customUserhash = null, maxRetries = 3, mimetype = 'video/mp4') {
   const settings = await getStorageSettings();
   const userhash = (customUserhash !== null ? customUserhash : settings.catbox_userhash || '').trim();
 
@@ -201,26 +264,7 @@ async function uploadVideoToCatbox(buffer, filename = 'video.mp4', customUserhas
   let lastError = null;
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
     try {
-      const formData = new FormData();
-      formData.append('reqtype', 'fileupload');
-      formData.append('userhash', userhash);
-      formData.append('fileToUpload', new Blob([buffer], { type: 'video/mp4' }), filename);
-
-      const response = await fetch('https://catbox.moe/user/api.php', {
-        method: 'POST',
-        body: formData
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        throw new Error(`Catbox API returned ${response.status}: ${errText.slice(0, 250)}`);
-      }
-
-      const resultUrl = (await response.text()).trim();
-      if (!resultUrl.startsWith('http')) {
-        throw new Error(`Catbox upload failed with response: ${resultUrl.slice(0, 200)}`);
-      }
-
+      const resultUrl = await uploadBufferToCatbox(buffer, filename, userhash, mimetype);
       const baseFilename = resultUrl.split('/').pop();
       return {
         success: true,
@@ -857,7 +901,7 @@ async function uploadVideoDual(buffer, filename = 'video.mp4', mimetype = 'video
     return null;
   });
 
-  const catboxPromise = catboxFn(buffer, filename, null, 3).catch(err => {
+  const catboxPromise = catboxFn(buffer, filename, null, 3, mimetype).catch(err => {
     cbError = err.message;
     console.warn('[uploadVideoDual] Catbox upload failed after 3 retries:', err.message);
     return null;
