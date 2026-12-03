@@ -478,8 +478,10 @@ function parseLLMProfileResponse(rawContent) {
            lower.includes('example country') || lower.includes('example biography') || lower.includes('placeholder');
   };
 
+  let region = getField(parsed, ['region', 'subregion', 'heritage', 'culture', 'ethnicity']);
   if (isPlaceholder(name)) name = null;
   if (isPlaceholder(country)) country = null;
+  if (isPlaceholder(region) || (country && !isIndianCountry(country))) region = null;
   if (isPlaceholder(bio)) bio = null;
 
   let age = null;
@@ -490,7 +492,191 @@ function parseLLMProfileResponse(rawContent) {
     }
   }
 
-  return { name, country, age, bio };
+  return { name, country, region, age, bio };
+}
+
+/**
+ * Regional naming logic applies exclusively when the inferred country is India / Indian.
+ */
+function isIndianCountry(country) {
+  const norm = String(country || '').trim().toLowerCase();
+  return /^(?:republic of\s+)?india(?:n)?$/.test(norm);
+}
+
+/**
+ * Normalize a profile name for exact case- and whitespace-insensitive comparison.
+ */
+function normalizeSubjectName(name) {
+  return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Query all subject names from the database (active & inactive) to prevent duplicates.
+ */
+async function getAllSubjectNames() {
+  const existingList = [];
+  const normSet = new Set();
+  try {
+    const subjects = await dbAll('SELECT name FROM subjects');
+    for (const s of subjects || []) {
+      const clean = String(s.name || '').trim().replace(/\s+/g, ' ');
+      if (clean) {
+        existingList.push(clean);
+        normSet.add(clean.toLowerCase());
+      }
+    }
+  } catch (dbErr) {
+    console.warn('[analyzeAvatarWithLLM] Could not query existing subjects:', dbErr.message);
+  }
+  return { existingList, normSet };
+}
+
+/**
+ * Check directly against the database whether a subject name already exists (exact normalized match).
+ */
+async function isSubjectNameTaken(candidateName) {
+  const norm = normalizeSubjectName(candidateName);
+  if (!norm) return true;
+  const { normSet } = await getAllSubjectNames();
+  return normSet.has(norm);
+}
+
+/**
+ * Deterministic unique name fallback if all LLM retries still collide.
+ */
+function buildUniqueFallbackName(baseName, normSet) {
+  const cleanBase = String(baseName || '').trim().replace(/\s+/g, ' ') || 'Creator';
+  const suffixes = ['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+  for (const s of suffixes) {
+    const cand = `${cleanBase} ${s}`;
+    if (!normSet.has(cand.toLowerCase())) return cand;
+  }
+  let n = 11;
+  while (normSet.has(`${cleanBase} ${n}`.toLowerCase())) {
+    n++;
+  }
+  return `${cleanBase} ${n}`;
+}
+
+/**
+ * Extract assistant text content across OpenAI, NVIDIA NIM, OpenRouter, Groq, Ollama, and KoboldCpp payloads.
+ */
+function extractContentFromLLMResult(result) {
+  let rawContent = null;
+  if (result?.choices?.[0]?.message?.content) {
+    const c = result.choices[0].message.content;
+    if (typeof c === 'string') rawContent = c;
+    else if (Array.isArray(c)) rawContent = c.map(p => (typeof p === 'string' ? p : p.text || '')).join('\n');
+  }
+  if ((!rawContent || !rawContent.trim()) && result?.choices?.[0]?.message?.reasoning_content) {
+    const rc = result.choices[0].message.reasoning_content;
+    if (typeof rc === 'string') rawContent = rc;
+  }
+  if (!rawContent && typeof result?.choices?.[0]?.text === 'string') {
+    rawContent = result.choices[0].text;
+  } else if (!rawContent && typeof result?.message?.content === 'string') {
+    rawContent = result.message.content;
+  } else if (!rawContent && typeof result?.response === 'string') {
+    rawContent = result.response;
+  } else if (!rawContent && typeof result?.content === 'string') {
+    rawContent = result.content;
+  } else if (!rawContent && typeof result?.generated_text === 'string') {
+    rawContent = result.generated_text;
+  }
+  return rawContent;
+}
+
+/**
+ * Execute candidate payload formats against a single LLM endpoint until a non-empty response is obtained.
+ */
+async function invokeLLMEndpoint(candidate, requestHeaders, payloadAttempts) {
+  let rawContent = null;
+  let lastAttemptError = null;
+
+  for (const attempt of payloadAttempts) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 300000);
+
+      const response = await fetch(candidate.url, {
+        method: 'POST',
+        headers: requestHeaders,
+        body: JSON.stringify(attempt.body),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => '');
+        const err = new Error(`HTTP ${response.status} ${response.statusText}: ${errorBody.slice(0, 300)}`);
+        if (response.status === 400 || response.status === 422) {
+          console.warn(`[analyzeAvatarWithLLM] ${attempt.desc} returned ${response.status}. Trying next format...`);
+          lastAttemptError = err;
+          continue;
+        }
+        throw err;
+      }
+
+      const result = await response.json();
+      rawContent = extractContentFromLLMResult(result);
+      if (rawContent && rawContent.trim()) {
+        return rawContent;
+      }
+    } catch (fetchErr) {
+      lastAttemptError = fetchErr;
+      if (fetchErr.name === 'AbortError') {
+        throw new Error(`LLM inference timed out at ${candidate.url}`);
+      }
+      console.warn(`[analyzeAvatarWithLLM] Attempt ${attempt.desc} failed: ${fetchErr.message}`);
+    }
+  }
+
+  throw lastAttemptError || new Error('LLM returned an empty response.');
+}
+
+/**
+ * Build lightweight text-only retry payloads when regenerating a duplicate profile name.
+ */
+function buildTextRetryPayloads(candidate, promptText, temperature) {
+  const isNvidia = candidate.url.includes('nvidia.com');
+  const maxTokens = isNvidia ? 2048 : 1024;
+  if (isNvidia) {
+    return [
+      {
+        desc: 'NVIDIA text retry with thinking',
+        body: {
+          model: candidate.model,
+          messages: [{ role: 'user', content: promptText }],
+          max_tokens: maxTokens,
+          temperature,
+          top_p: 0.95,
+          reasoning_budget: 1024,
+          chat_template_kwargs: { enable_thinking: true }
+        }
+      },
+      {
+        desc: 'NVIDIA text retry standard',
+        body: {
+          model: candidate.model,
+          messages: [{ role: 'user', content: promptText }],
+          max_tokens: maxTokens,
+          temperature,
+          top_p: 0.95
+        }
+      }
+    ];
+  }
+  return [
+    {
+      desc: 'text retry standard',
+      body: {
+        model: candidate.model,
+        messages: [{ role: 'user', content: promptText }],
+        temperature,
+        max_tokens: maxTokens
+      }
+    }
+  ];
 }
 
 /**
@@ -498,14 +684,8 @@ function parseLLMProfileResponse(rawContent) {
  * Ensures generated name is unique and avoids repeating existing profile names/surnames.
  */
 async function analyzeAvatarWithLLM(avatarPathOrUrl) {
-  // Query all existing subject names from DB to enforce uniqueness
-  let existingNames = [];
-  try {
-    const subjects = await dbAll('SELECT name FROM subjects WHERE is_active = 1 OR is_active IS NULL');
-    existingNames = (subjects || []).map(s => s.name?.trim()).filter(Boolean);
-  } catch (dbErr) {
-    console.warn('[analyzeAvatarWithLLM] Could not query existing subjects:', dbErr.message);
-  }
+  // Query all existing subject names from DB to enforce exact uniqueness
+  const { existingList } = await getAllSubjectNames();
 
   const dataUrl = await imageInputToDataUrl(avatarPathOrUrl);
   if (!dataUrl) {
@@ -514,7 +694,9 @@ async function analyzeAvatarWithLLM(avatarPathOrUrl) {
   }
 
   const settings = await getAISettings();
-  const existingListStr = existingNames.length > 0 ? existingNames.join(', ') : 'None yet';
+  // Cap prompt list to recent 80 names so prompts stay fast; exact DB check still enforces 100% uniqueness
+  const promptBannedNames = existingList.slice(-80);
+  const existingListStr = promptBannedNames.length > 0 ? promptBannedNames.join(', ') : 'None yet';
 
   // Build list of candidate endpoints (configured endpoint first, then local fallback if primary fails)
   const candidateEndpoints = [];
@@ -553,15 +735,17 @@ async function analyzeAvatarWithLLM(avatarPathOrUrl) {
     ? settings.llm_prompt
     : `You are an expert AI stylist and creative profiler. Analyze the portrait/avatar image provided and return structured data about the person.
 Your response MUST be a single, valid JSON object with the following fields:
-- "country": Inferred country or nationality of origin (e.g. "India", "United States", "France", "Pakistan", "Bangladesh", "Brazil", etc.).
+- "country": Standardized country of origin (e.g. "India", "United States", "Pakistan", "Bangladesh", "Nepal", "Sri Lanka", "Brazil", "United Kingdom", etc.).
+- "region": ONLY if "country" is "India", infer a specific Indian regional or cultural heritage from appearance, styling, and features (e.g. "South Indian (Tamil)", "South Indian (Malayali)", "South Indian (Telugu)", "South Indian (Kannada)", "Bengali", "Punjabi", "Maharashtrian", "Gujarati", "Kashmiri", "Rajasthani", "Odia", "Northeast Indian", "Goan", "North Indian"). For all non-Indian countries, leave "region" empty ("").
 - "age": A realistic estimated integer age (e.g. 24).
-- "name": A realistic, natural full name appropriate for the inferred country. CRITICAL REQUIREMENT: You MUST NOT reuse any of these existing names or surnames: [${existingListStr}]. Generate a 100% unique, fresh first name and surname.
+- "name": A realistic, natural, uncommon full name matching the inferred "country" (and ONLY if "country" is "India", match the inferred Indian "region" using authentic regional first names and surnames—e.g. Tamil/Malayali/Bengali/Punjabi/Gujarati/Marathi/etc.—and avoid generic overused names like "Priya Sharma" or "Ananya Patel"). CRITICAL REQUIREMENT: You MUST NOT reuse any of these existing names: [${existingListStr}].
 - "bio": A short, glamorous, engaging bio (3-4 sentences with erotic emojis, max 400 characters) written in an authentic tone that drips with charisma. She's a gorgeous whore who treats dating like a buffet; ready to devour any stranger for a quick, filthy hookup.
 Output strictly JSON without markdown delimiters or extra text.`;
 
   const userPrompt = `Analyze this profile picture/avatar.
-Identify her country, estimate her age, choose a DISTINCT, NON-DUPLICATE authentic name (DO NOT use any existing name: ${existingListStr}), and write an attractive, glamorous bio.
-Return strictly valid JSON with keys: "country", "age", "name", "bio".`;
+Identify her country. ONLY if the country is India, also infer her specific Indian regional/cultural background (e.g. South Indian, Bengali, Punjabi, Marathi, Gujarati, Kashmiri, Northeast Indian, etc.) to choose a wider, authentic, DISTINCT NON-DUPLICATE regional name; for any non-Indian country, leave "region" empty ("") and pick an uncommon, authentic name fitting her country.
+DO NOT use any existing name: ${existingListStr}. Estimate her age and write an attractive, glamorous bio.
+Return strictly valid JSON with keys: "country", "region", "age", "name", "bio".`;
 
   const headers = { 'Content-Type': 'application/json' };
   if (settings.llm_api_key && settings.llm_api_key.trim().length > 0) {
@@ -729,74 +913,7 @@ Return strictly valid JSON with keys: "country", "age", "name", "bio".`;
         });
       }
 
-      let rawContent = null;
-      let lastAttemptError = null;
-
-      for (const attempt of payloadAttempts) {
-        try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 300000); // 300s timeout for local / heavy inference
-
-          const response = await fetch(candidate.url, {
-            method: 'POST',
-            headers: requestHeaders,
-            body: JSON.stringify(attempt.body),
-            signal: controller.signal
-          });
-          clearTimeout(timeoutId);
-
-          if (!response.ok) {
-            const errorBody = await response.text().catch(() => '');
-            const err = new Error(`HTTP ${response.status} ${response.statusText}: ${errorBody.slice(0, 300)}`);
-            // If 400 Bad Request / 422 Unprocessable, try next payload attempt
-            if (response.status === 400 || response.status === 422) {
-              console.warn(`[analyzeAvatarWithLLM] ${attempt.desc} returned ${response.status}. Trying next format...`);
-              lastAttemptError = err;
-              continue;
-            }
-            throw err;
-          }
-
-          const result = await response.json();
-          
-          // Robust content extraction across OpenAI, NVIDIA NIM, OpenRouter, Groq, Ollama, KoboldCpp
-          if (result.choices?.[0]?.message?.content) {
-            const c = result.choices[0].message.content;
-            if (typeof c === 'string') rawContent = c;
-            else if (Array.isArray(c)) rawContent = c.map(p => (typeof p === 'string' ? p : p.text || '')).join('\n');
-          }
-          // Also check reasoning_content (used by reasoning models when final text is in reasoning)
-          if ((!rawContent || !rawContent.trim()) && result.choices?.[0]?.message?.reasoning_content) {
-            const rc = result.choices[0].message.reasoning_content;
-            if (typeof rc === 'string') rawContent = rc;
-          }
-          if (!rawContent && typeof result.choices?.[0]?.text === 'string') {
-            rawContent = result.choices[0].text;
-          } else if (!rawContent && typeof result.message?.content === 'string') {
-            rawContent = result.message.content;
-          } else if (!rawContent && typeof result.response === 'string') {
-            rawContent = result.response;
-          } else if (!rawContent && typeof result.content === 'string') {
-            rawContent = result.content;
-          } else if (!rawContent && typeof result.generated_text === 'string') {
-            rawContent = result.generated_text;
-          }
-
-          if (rawContent && rawContent.trim()) {
-            break; // Succeeded
-          }
-        } catch (fetchErr) {
-          lastAttemptError = fetchErr;
-          if (fetchErr.name === 'AbortError') {
-            throw new Error(`LLM inference timed out after 120s at ${candidate.url}`);
-          }
-          console.warn(`[analyzeAvatarWithLLM] Attempt ${attempt.desc} failed: ${fetchErr.message}`);
-        }
-      }
-
-      if (!rawContent || !rawContent.trim()) {
-        throw lastAttemptError || new Error('LLM returned an empty response.');
-      }
+      const rawContent = await invokeLLMEndpoint(candidate, requestHeaders, payloadAttempts);
 
       // Robust extraction of profile fields from the model response
       const parsedData = parseLLMProfileResponse(rawContent);
@@ -804,24 +921,90 @@ Return strictly valid JSON with keys: "country", "age", "name", "bio".`;
         throw new Error(`Could not parse profile fields from model output: "${rawContent.slice(0, 150)}..."`);
       }
 
-      let generatedName = parsedData.name?.trim() || '';
-      const normExisting = existingNames.map(n => n.toLowerCase());
+      let generatedName = String(parsedData.name || '').trim().replace(/\s+/g, ' ');
+      let currentBio = parsedData.bio || '';
+      const country = parsedData.country || '';
+      const region = isIndianCountry(country) ? (parsedData.region || '') : '';
+      const age = parsedData.age || null;
 
       if (!generatedName) {
         throw new Error('AI model did not return a valid name. You can fill details manually.');
       }
 
-      // If name exactly matches an existing profile, append a suffix to keep it unique
-      if (normExisting.includes(generatedName.toLowerCase())) {
-        generatedName = `${generatedName} II`;
+      // Exact database check against all existing profile names; retry LLM with rejected feedback if matched
+      const MAX_NAME_RETRIES = 4;
+      const rejectedNames = [];
+      let isTaken = await isSubjectNameTaken(generatedName);
+
+      if (isTaken) {
+        rejectedNames.push(generatedName);
+        const retryTemps = [0.85, 0.92, 0.98, 1.0];
+
+        for (let retryIdx = 0; retryIdx < MAX_NAME_RETRIES; retryIdx++) {
+          console.warn(`[analyzeAvatarWithLLM] Exact name match "${generatedName}" found in DB. Retrying LLM (${retryIdx + 1}/${MAX_NAME_RETRIES}) for a unique name...`);
+          try {
+            const { existingList: latestNames } = await getAllSubjectNames();
+            const banCombined = [...new Set([...latestNames.slice(-60), ...rejectedNames])].join(', ');
+            const retryPrompt = `The profile name "${generatedName}" ALREADY EXISTS in our database.
+Keep the exact same inferred profile details:
+- Country: ${country || 'same as image'}
+${region ? `- Regional/Cultural Background: ${region}\n` : ''}- Age: ${age || 'adult'}
+- Current bio: ${JSON.stringify(currentBio)}
+
+TASK: Generate a COMPLETELY DIFFERENT, uncommon, authentic first name and surname fitting this country${region ? ` (specifically ${region} regional heritage)` : ''} that is NOT in this forbidden list: [${banCombined}].
+If the current bio mentions the rejected name "${generatedName.split(' ')[0]}", update the bio text cleanly to match your new name; otherwise keep the bio style intact.
+Output strictly valid JSON: {"name": "...", "bio": "..."}`;
+
+            const retryPayloads = buildTextRetryPayloads(candidate, retryPrompt, retryTemps[retryIdx] || 0.95);
+            const retryRaw = await invokeLLMEndpoint(candidate, requestHeaders, retryPayloads);
+            const retryParsed = parseLLMProfileResponse(retryRaw);
+            const retryName = String(retryParsed?.name || '').trim().replace(/\s+/g, ' ');
+
+            if (retryName) {
+              const retryTaken = await isSubjectNameTaken(retryName);
+              if (!retryTaken && !rejectedNames.some(r => normalizeSubjectName(r) === normalizeSubjectName(retryName))) {
+                const oldFirst = generatedName.split(' ')[0];
+                const newFirst = retryName.split(' ')[0];
+                if (retryParsed?.bio) {
+                  currentBio = retryParsed.bio;
+                }
+                if (oldFirst && newFirst && currentBio && oldFirst.toLowerCase() !== newFirst.toLowerCase()) {
+                  const newFirstRe = new RegExp(`\\b${newFirst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+                  if (!newFirstRe.test(currentBio)) {
+                    currentBio = currentBio.replace(
+                      new RegExp(`\\b${oldFirst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'),
+                      newFirst
+                    );
+                  }
+                }
+                generatedName = retryName;
+                isTaken = false;
+                console.log(`[analyzeAvatarWithLLM] Retry #${retryIdx + 1} produced unique name: "${generatedName}"`);
+                break;
+              }
+              rejectedNames.push(retryName);
+              generatedName = retryName;
+            }
+          } catch (retryErr) {
+            console.warn(`[analyzeAvatarWithLLM] Name retry #${retryIdx + 1} failed: ${retryErr.message}`);
+          }
+        }
       }
 
-      console.log(`[analyzeAvatarWithLLM] Successfully generated profile for "${generatedName}" via ${candidate.model}`);
+      // Deterministic safety fallback only if all retries still collided
+      if (isTaken) {
+        const { normSet } = await getAllSubjectNames();
+        generatedName = buildUniqueFallbackName(rejectedNames[0] || generatedName, normSet);
+        console.warn(`[analyzeAvatarWithLLM] All ${MAX_NAME_RETRIES} LLM retries collided; applied unique fallback "${generatedName}".`);
+      }
+
+      console.log(`[analyzeAvatarWithLLM] Successfully generated profile for "${generatedName}"${region ? ` [${region}]` : ''} via ${candidate.model}`);
       return {
         name: generatedName,
-        country: parsedData.country || '',
-        age: parsedData.age || null,
-        bio: parsedData.bio || '',
+        country,
+        region,
+        age,
+        bio: currentBio,
         from_llm: true,
         model_used: candidate.model
       };
@@ -1220,6 +1403,9 @@ module.exports = {
   imageInputToDataUrl,
   parseLLMProfileResponse,
   analyzeAvatarWithLLM,
+  isSubjectNameTaken,
+  normalizeSubjectName,
+  isIndianCountry,
   extractVideoFirstFrame,
   compareFaces,
   detectFaceEmbedding,
