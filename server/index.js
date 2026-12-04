@@ -259,6 +259,11 @@ app.listen(PORT, () => {
 ║  Environment: ${config.NODE_ENV.padEnd(20)}                ║
 ╚══════════════════════════════════════════════════════════╝
   `);
+
+  if (process.env.NODE_ENV !== 'test' && process.env.DISABLE_AI_SWEEPER !== '1') {
+    const aiWorker = require('./utils/aiBackgroundWorker');
+    aiWorker.startBackgroundSweeper();
+  }
 });
 
 module.exports = app;

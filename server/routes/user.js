@@ -1437,6 +1437,7 @@ router.patch('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
       await cloudStorage.deleteAvatar(subject.avatar_url).catch(err => {
         console.warn(`[User Subject PATCH] Error deleting old avatar ${subject.avatar_url}:`, err.message);
       });
+      updates.push('embedding = NULL', 'duplicate_match_percent = NULL', 'duplicate_match_subject_id = NULL');
     }
     updates.push('avatar_url = ?');
     values.push(avatar_url || null);
@@ -1458,6 +1459,10 @@ router.patch('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
   values.push(id, req.user.id);
 
   await dbRun(`UPDATE subjects SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, values);
+
+  if (avatar_url !== undefined && avatar_url && subject.avatar_url !== avatar_url) {
+    aiWorker.queueAvatarDuplicationCheck(id);
+  }
 
   const updatedSubject = await dbGet('SELECT * FROM subjects WHERE id = ?', [id]);
   res.json({ success: true, subject: updatedSubject });
@@ -1482,6 +1487,7 @@ router.delete('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
     await cloudStorage.deleteAvatar(subject.avatar_url);
   }
 
+  await dbRun('DELETE FROM face_matches WHERE subject_id = ? OR matched_subject_id = ?', [id, id]).catch(() => {});
   await dbRun('DELETE FROM media WHERE subject_id = ?', [id]);
   await dbRun('DELETE FROM subjects WHERE id = ? AND user_id = ?', [id, req.user.id]);
   res.json({ success: true, message: 'Profile and all associated media deleted successfully' });
@@ -1501,7 +1507,11 @@ router.post('/my-subjects/:id/avatar', userAuth, asyncHandler(async (req, res) =
       console.warn(`[User Subject Avatar] Error deleting old avatar ${subject.avatar_url}:`, err.message);
     });
   }
-  await dbRun("UPDATE subjects SET avatar_url = ?, updated_at = datetime('now') WHERE id = ?", [avatarUrl, id]);
+  await dbRun(
+    "UPDATE subjects SET avatar_url = ?, embedding = NULL, duplicate_match_percent = NULL, duplicate_match_subject_id = NULL, updated_at = datetime('now') WHERE id = ?",
+    [avatarUrl, id]
+  );
+  aiWorker.queueAvatarDuplicationCheck(id);
 
   res.json({ success: true, avatar_url: avatarUrl });
 }));
@@ -1574,6 +1584,7 @@ router.delete('/my-subjects/:id/media/:mediaId', userAuth, asyncHandler(async (r
   }
 
   await cloudStorage.deleteMediaItem(media);
+  await dbRun('DELETE FROM face_matches WHERE media_id = ?', [mediaId]).catch(() => {});
   await dbRun('DELETE FROM media WHERE id = ? AND subject_id = ?', [mediaId, id]);
   res.json({ success: true, message: 'Media deleted successfully' });
 }));

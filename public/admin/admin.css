@@ -2797,6 +2797,12 @@ body {
   color: #ef4444;
 }
 
+.test-result-indicator.warning {
+  display: inline-block;
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
 .form-range {
   width: 100%;
   accent-color: var(--primary);

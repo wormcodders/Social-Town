@@ -329,6 +329,8 @@ router.patch('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
       await cloudStorage.deleteAvatar(existing.avatar_url).catch(err => {
         console.warn(`[Subject PATCH] Error deleting old avatar ${existing.avatar_url}:`, err.message);
       });
+      // Invalidate cached face embedding so uniqueness check recomputes for the new avatar
+      updates.push('embedding = NULL', 'duplicate_match_percent = NULL', 'duplicate_match_subject_id = NULL');
     }
     updates.push('avatar_url = ?');
     values.push(avatar_url || null);
@@ -385,7 +387,8 @@ router.delete('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
     await cloudStorage.deleteAvatar(existing.avatar_url);
   }
 
-  // 3. Delete media records and subject
+  // 3. Delete facial alert references, media records and subject
+  await dbRun('DELETE FROM face_matches WHERE subject_id = ? OR matched_subject_id = ?', [id, id]).catch(() => {});
   await dbRun('DELETE FROM media WHERE subject_id = ?', [id]);
   await dbRun('DELETE FROM subjects WHERE id = ?', [id]);
 
@@ -931,7 +934,10 @@ router.post('/subjects/:id/avatar', adminAuth, asyncHandler(async (req, res) => 
       console.warn(`[Avatar Upload] Error deleting previous avatar ${subject.avatar_url}:`, err.message);
     });
   }
-  await dbRun('UPDATE subjects SET avatar_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [avatarUrl, id]);
+  await dbRun(
+    'UPDATE subjects SET avatar_url = ?, embedding = NULL, duplicate_match_percent = NULL, duplicate_match_subject_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+    [avatarUrl, id]
+  );
   aiWorker.queueAvatarDuplicationCheck(id);
   res.json({ success: true, avatar_url: avatarUrl });
 }));
@@ -949,7 +955,10 @@ router.delete('/subjects/:id/avatar', adminAuth, asyncHandler(async (req, res) =
       console.warn(`[Avatar Delete] Error deleting avatar ${subject.avatar_url}:`, err.message);
     });
   }
-  await dbRun('UPDATE subjects SET avatar_url = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [id]);
+  await dbRun(
+    'UPDATE subjects SET avatar_url = NULL, embedding = NULL, duplicate_match_percent = 0, duplicate_match_subject_id = NULL, uniqueness_score = 100.0, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+    [id]
+  );
   res.json({ success: true, message: 'Avatar deleted successfully' });
 }));
 
@@ -1288,7 +1297,8 @@ router.post('/media/bulk-delete', adminAuth, asyncHandler(async (req, res) => {
     }
   }
 
-  // Delete from database
+  // Clean up facial alert records and delete media from database
+  await dbRun(`DELETE FROM face_matches WHERE media_id IN (${placeholders})`, ids).catch(() => {});
   const result = await dbRun(`DELETE FROM media WHERE id IN (${placeholders})`, ids);
 
   res.json({ message: 'Media deleted successfully', affected: result.changes });
@@ -1351,7 +1361,8 @@ router.delete('/media/:id', adminAuth, asyncHandler(async (req, res) => {
     return { success: false, cloud_deleted: false, warning: err.message };
   });
 
-  // Delete from database
+  // Clean up facial alert records and delete from database
+  await dbRun('DELETE FROM face_matches WHERE media_id = ?', [id]).catch(() => {});
   await dbRun('DELETE FROM media WHERE id = ?', [id]);
 
   let message = 'Media deleted successfully';
@@ -1808,7 +1819,8 @@ router.post('/subjects/bulk-delete', adminAuth, asyncHandler(async (req, res) =>
     }
   }
 
-  // Delete media records
+  // Delete facial alert references, media records, and subjects
+  await dbRun(`DELETE FROM face_matches WHERE subject_id IN (${placeholders}) OR matched_subject_id IN (${placeholders})`, [...ids, ...ids]).catch(() => {});
   await dbRun(`DELETE FROM media WHERE subject_id IN (${placeholders})`, ids);
 
   // Delete subjects
@@ -1853,6 +1865,7 @@ router.post('/users/bulk-delete', adminAuth, asyncHandler(async (req, res) => {
       if (s.avatar_url) {
         await cloudStorage.deleteAvatar(s.avatar_url).catch(() => {});
       }
+      await dbRun('DELETE FROM face_matches WHERE subject_id = ? OR matched_subject_id = ?', [s.id, s.id]).catch(() => {});
       await dbRun('DELETE FROM media WHERE subject_id = ?', [s.id]);
       await dbRun('DELETE FROM subjects WHERE id = ?', [s.id]);
     }
@@ -2175,6 +2188,7 @@ router.delete('/users/:id', adminAuth, asyncHandler(async (req, res) => {
     if (s.avatar_url) {
       await cloudStorage.deleteAvatar(s.avatar_url).catch(() => {});
     }
+    await dbRun('DELETE FROM face_matches WHERE subject_id = ? OR matched_subject_id = ?', [s.id, s.id]).catch(() => {});
     await dbRun('DELETE FROM media WHERE subject_id = ?', [s.id]);
     await dbRun('DELETE FROM subjects WHERE id = ?', [s.id]);
   }
@@ -2347,24 +2361,39 @@ router.post('/ai/test-llm', adminAuth, asyncHandler(async (req, res) => {
   }
 }));
 
-// POST /api/admin/ai/test-face - Test Face API connectivity (Hugging Face Gradio or custom)
+// POST /api/admin/ai/test-face - Test Face API connectivity & live endpoint responsiveness
 router.post('/ai/test-face', adminAuth, asyncHandler(async (req, res) => {
   const settings = await aiService.getAISettings();
   const endpoint = (req.body.endpoint !== undefined ? req.body.endpoint : settings.face_api_endpoint || 'oxrynajtae/FaceComparision').trim();
   const apiKey = req.body.api_key !== undefined ? req.body.api_key : settings.face_api_key;
 
-  const isHF = !endpoint || endpoint === 'oxrynajtae/FaceComparision' || endpoint.includes('FaceComparision') || endpoint.includes('hf.space');
+  const isHF = aiService.isHuggingFaceEndpoint(endpoint);
 
   if (isHF) {
     try {
-      const { Client } = await import('@gradio/client');
-      const targetSpace = endpoint.includes('/') && !endpoint.startsWith('http') ? endpoint : 'oxrynajtae/FaceComparision';
-      const client = await Client.connect(targetSpace, apiKey ? { hf_token: apiKey.trim() } : {});
+      aiService.resetGradioFaceClient(true);
+      const probe = await aiService.probeGradioFaceHealth({ endpoint, apiKey, timeoutMs: 8000 });
+      if (!probe.compareHealthy && !probe.detectHealthy) {
+        const errMsg = `Hugging Face Space "${probe.space}" queue is not responding (/compare_faces: ${probe.compareError}, /detect_faces: ${probe.detectError})`;
+        logSystemError('face_api', errMsg, probe, req.originalUrl || req.path);
+        return res.status(502).json({ success: false, error: errMsg, probe });
+      }
+      if (!probe.detectHealthy) {
+        return res.json({
+          success: true,
+          warning: true,
+          message: `Connected to "${probe.space}": /compare_faces is healthy, but /detect_faces is stalled/busy (${probe.detectError}). Face checks will automatically use /compare_faces fallback.`,
+          space: probe.space,
+          endpoints: ['/compare_faces', '/detect_faces'],
+          probe
+        });
+      }
       return res.json({
         success: true,
-        message: `Connected to Hugging Face Space "${targetSpace}" successfully! Endpoints ready: /compare_faces, /detect_faces`,
-        space: targetSpace,
-        endpoints: ['/compare_faces', '/detect_faces']
+        message: `Connected to Hugging Face Space "${probe.space}" successfully! Endpoints ready & responsive: /compare_faces, /detect_faces`,
+        space: probe.space,
+        endpoints: ['/compare_faces', '/detect_faces'],
+        probe
       });
     } catch (err) {
       return res.status(500).json({
@@ -2443,21 +2472,65 @@ router.post('/ai/analyze-avatar', adminAuth, asyncHandler(async (req, res) => {
   }
 }));
 
-// GET /api/admin/ai/alerts - Get duplicate profile and media consistency alerts
+// GET /api/admin/ai/alerts - Get paginated duplicate profile and media consistency alerts with true counts
 router.get('/ai/alerts', adminAuth, asyncHandler(async (req, res) => {
+  const { page = 1, limit = 100, type = 'all' } = req.query;
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const parsedLimit = Math.min(500, Math.max(1, parseInt(limit, 10) || 100));
+  const offset = (parsedPage - 1) * parsedLimit;
+
+  const baseFrom = `
+    FROM face_matches fm
+    INNER JOIN subjects s ON fm.subject_id = s.id
+    LEFT JOIN subjects ms ON fm.matched_subject_id = ms.id
+    LEFT JOIN media m ON fm.media_id = m.id
+  `;
+  const activeValidWhere = `
+    fm.status != 'dismissed'
+    AND (fm.type != 'media_inconsistency' OR m.id IS NOT NULL)
+    AND (fm.type != 'duplicate_profile' OR ms.id IS NOT NULL)
+  `;
+
+  // Compute exact un-truncated active counts across all alerts
+  const countRows = await dbAll(`
+    SELECT fm.type, COUNT(*) as cnt
+    ${baseFrom}
+    WHERE ${activeValidWhere}
+    GROUP BY fm.type
+  `);
+
+  let duplicateCount = 0;
+  let inconsistencyCount = 0;
+  for (const r of countRows || []) {
+    if (r.type === 'duplicate_profile') duplicateCount = Number(r.cnt || 0);
+    else if (r.type === 'media_inconsistency') inconsistencyCount = Number(r.cnt || 0);
+  }
+  const total = duplicateCount + inconsistencyCount;
+
+  const normalizedType = type === 'duplicate' ? 'duplicate_profile'
+    : (type === 'inconsistency' ? 'media_inconsistency' : type);
+
+  let typeCondition = '';
+  const queryParams = [];
+  if (normalizedType === 'duplicate_profile' || normalizedType === 'media_inconsistency') {
+    typeCondition = ' AND fm.type = ?';
+    queryParams.push(normalizedType);
+  }
+
+  const filteredTotal = normalizedType === 'duplicate_profile'
+    ? duplicateCount
+    : (normalizedType === 'media_inconsistency' ? inconsistencyCount : total);
+
   const alerts = await dbAll(`
     SELECT fm.*,
       s.name as subject_name, s.avatar_url as subject_avatar, s.uniqueness_score as subject_uniqueness,
       ms.name as matched_subject_name, ms.avatar_url as matched_subject_avatar, ms.uniqueness_score as matched_uniqueness,
       m.type as media_type, m.original_url as media_url, m.thumb_url as media_thumb
-    FROM face_matches fm
-    LEFT JOIN subjects s ON fm.subject_id = s.id
-    LEFT JOIN subjects ms ON fm.matched_subject_id = ms.id
-    LEFT JOIN media m ON fm.media_id = m.id
-    WHERE fm.status != 'dismissed'
-    ORDER BY fm.created_at DESC
-    LIMIT 100
-  `);
+    ${baseFrom}
+    WHERE ${activeValidWhere}${typeCondition}
+    ORDER BY fm.created_at DESC, fm.id DESC
+    LIMIT ? OFFSET ?
+  `, [...queryParams, parsedLimit, offset]);
 
   const duplicates = alerts.filter(a => a.type === 'duplicate_profile');
   const mediaInconsistencies = alerts.filter(a => a.type === 'media_inconsistency');
@@ -2466,8 +2539,34 @@ router.get('/ai/alerts', adminAuth, asyncHandler(async (req, res) => {
     alerts,
     duplicates,
     mediaInconsistencies,
-    total: alerts.length
+    total,
+    duplicateCount,
+    inconsistencyCount,
+    pagination: {
+      page: parsedPage,
+      limit: parsedLimit,
+      total: filteredTotal,
+      pages: Math.ceil(filteredTotal / parsedLimit) || 1
+    }
   });
+}));
+
+// POST /api/admin/ai/alerts/dismiss-all - Dismiss all active alerts (optionally filtered by type)
+router.post('/ai/alerts/dismiss-all', adminAuth, asyncHandler(async (req, res) => {
+  const { type = 'all' } = req.body || {};
+  const normalizedType = type === 'duplicate' ? 'duplicate_profile'
+    : (type === 'inconsistency' ? 'media_inconsistency' : type);
+
+  let result;
+  if (normalizedType === 'duplicate_profile' || normalizedType === 'media_inconsistency') {
+    result = await dbRun(
+      "UPDATE face_matches SET status = 'dismissed' WHERE status != 'dismissed' AND type = ?",
+      [normalizedType]
+    );
+  } else {
+    result = await dbRun("UPDATE face_matches SET status = 'dismissed' WHERE status != 'dismissed'");
+  }
+  res.json({ success: true, message: 'Alerts dismissed', changes: result?.changes || 0 });
 }));
 
 // POST /api/admin/ai/alerts/:id/dismiss - Dismiss an alert
@@ -2477,16 +2576,41 @@ router.post('/ai/alerts/:id/dismiss', adminAuth, asyncHandler(async (req, res) =
   res.json({ success: true, message: 'Alert dismissed' });
 }));
 
+// GET /api/admin/ai/worker-status - Inspect background face worker queue and pending backlog
+router.get('/ai/worker-status', adminAuth, asyncHandler(async (req, res) => {
+  const pendingRow = await dbGet("SELECT COUNT(*) as cnt FROM media WHERE face_match_status = 'pending'");
+  const uncheckedSubjectsRow = await dbGet(
+    "SELECT COUNT(*) as cnt FROM subjects WHERE avatar_url IS NOT NULL AND avatar_url != '' AND is_active = 1 AND COALESCE(CAST(embedding AS TEXT), '') = '' AND duplicate_match_percent IS NULL"
+  );
+  res.json({
+    success: true,
+    worker: aiWorker.getWorkerStatus(),
+    pending_media: Number(pendingRow?.cnt || 0),
+    unchecked_subjects: Number(uncheckedSubjectsRow?.cnt || 0)
+  });
+}));
+
 // POST /api/admin/ai/scan-duplicates - Trigger full duplication scan
 router.post('/ai/scan-duplicates', adminAuth, asyncHandler(async (req, res) => {
   const result = await aiWorker.scanAllSubjectsForDuplicates();
-  res.json({ success: true, message: `Started duplication check for ${result.enqueued} profiles in the background.` });
+  res.json({
+    success: true,
+    message: `Started duplication check for ${result.enqueued} profile(s) (${result.total} total) in the background.`,
+    ...result,
+    worker: aiWorker.getWorkerStatus()
+  });
 }));
 
-// POST /api/admin/ai/scan-consistency - Trigger full media consistency scan
+// POST /api/admin/ai/scan-consistency - Trigger consistency scan (pending items prioritized first)
 router.post('/ai/scan-consistency', adminAuth, asyncHandler(async (req, res) => {
-  const result = await aiWorker.scanAllMediaForConsistency();
-  res.json({ success: true, message: `Started consistency check for ${result.enqueued} media items in the background.` });
+  const onlyPending = Boolean(req.body?.onlyPending || req.query?.onlyPending === '1');
+  const result = await aiWorker.scanAllMediaForConsistency({ onlyPending });
+  res.json({
+    success: true,
+    message: `Started consistency check for ${result.enqueued} media item(s) in the background.`,
+    ...result,
+    worker: aiWorker.getWorkerStatus()
+  });
 }));
 
 // POST /api/admin/ai/test-imglink - Test ImgLink API Key

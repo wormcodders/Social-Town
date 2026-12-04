@@ -1570,12 +1570,16 @@
               <button type="button" class="filter-pill" data-filter="duplicate" onclick="filterFacialAlerts('duplicate')">Duplicate Profiles (<span id="pill-count-dup">0</span>)</button>
               <button type="button" class="filter-pill" data-filter="inconsistency" onclick="filterFacialAlerts('inconsistency')">Media Inconsistencies (<span id="pill-count-media">0</span>)</button>
             </div>
+            <button type="button" id="btn-dismiss-all-alerts" class="btn btn-ghost btn-sm" style="display: none;" onclick="dismissAllFacialAlerts()">Dismiss All Active</button>
           </div>
 
           <!-- Alerts Feed List -->
           <div id="facial-alerts-list" class="facial-alerts-list">
             <div class="loading-state"><div class="spinner"></div><p>Loading facial consistency alerts...</p></div>
           </div>
+
+          <!-- Alerts Pagination -->
+          <div id="facial-alerts-pagination" class="pagination" style="display: none;"></div>
         </section>
 
         <!-- UI Settings View -->

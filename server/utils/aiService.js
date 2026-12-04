@@ -181,6 +181,11 @@ async function updateAISettings(settings) {
     }
   }
 
+  // Reset cached face API client & cooldown when face endpoint/credentials change
+  if (settings.face_api_endpoint !== undefined || settings.face_api_key !== undefined) {
+    resetGradioFaceClient(true);
+  }
+
   return updated;
 }
 
@@ -1063,12 +1068,14 @@ function extractVideoFirstFrame(videoPathOrUrl, customOutputDir = null) {
 
   try {
     execSync(`ffmpeg -y -i "${videoPath}" -ss 00:00:00.500 -vframes 1 -q:v 2 "${framePath}"`, {
-      stdio: 'ignore'
+      stdio: 'ignore',
+      timeout: 30000
     });
   } catch (e) {
     try {
       execSync(`ffmpeg -y -i "${videoPath}" -vframes 1 -q:v 2 "${framePath}"`, {
-        stdio: 'ignore'
+        stdio: 'ignore',
+        timeout: 30000
       });
     } catch (err2) {
       if (isRemote) {
@@ -1082,9 +1089,9 @@ function extractVideoFirstFrame(videoPathOrUrl, customOutputDir = null) {
         // Fallback: download remote video to a temporary local file and extract frame
         const tempVideoPath = path.join(thumbsDir, `temp_dl_${Date.now()}_${baseName}.mp4`);
         try {
-          execSync(`curl -s -L -o "${tempVideoPath}" "${videoPathOrUrl}"`, { stdio: 'ignore' });
+          execSync(`curl -s -L --max-time 25 -o "${tempVideoPath}" "${videoPathOrUrl}"`, { stdio: 'ignore', timeout: 30000 });
           if (fs.existsSync(tempVideoPath) && fs.statSync(tempVideoPath).size > 0) {
-            execSync(`ffmpeg -y -i "${tempVideoPath}" -vframes 1 -q:v 2 "${framePath}"`, { stdio: 'ignore' });
+            execSync(`ffmpeg -y -i "${tempVideoPath}" -vframes 1 -q:v 2 "${framePath}"`, { stdio: 'ignore', timeout: 30000 });
           }
         } catch (curlErr) {
           console.warn(`Remote video download/extraction fallback failed: ${curlErr.message}`);
@@ -1109,49 +1116,316 @@ function extractVideoFirstFrame(videoPathOrUrl, customOutputDir = null) {
   return null;
 }
 
+const DEFAULT_FACE_SPACE = 'oxrynajtae/FaceComparision';
+const FACE_CONNECT_TIMEOUT_MS = parseInt(process.env.FACE_CONNECT_TIMEOUT_MS || '15000', 10);
+const FACE_DETECT_TIMEOUT_MS = parseInt(process.env.FACE_DETECT_TIMEOUT_MS || '30000', 10);
+const FACE_COMPARE_TIMEOUT_MS = parseInt(process.env.FACE_COMPARE_TIMEOUT_MS || '45000', 10);
+const DETECT_FACES_COOLDOWN_MS = parseInt(process.env.DETECT_FACES_COOLDOWN_MS || '300000', 10);
+
 let cachedGradioClient = null;
 let cachedGradioToken = null;
+let cachedGradioSpace = null;
+let detectFacesCooldownUntil = 0;
 
-async function getGradioFaceClient(token = '') {
-  if (cachedGradioClient && cachedGradioToken === token) {
+function isHuggingFaceEndpoint(endpoint) {
+  const ep = String(endpoint || '').trim();
+  if (!ep) return true;
+  if (ep === DEFAULT_FACE_SPACE || ep.includes('FaceComparision') || ep.includes('hf.space')) {
+    return true;
+  }
+  return /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(ep) && !ep.startsWith('http');
+}
+
+function resolveGradioSpaceTarget(endpoint) {
+  const ep = String(endpoint || '').trim();
+  if (!ep) return DEFAULT_FACE_SPACE;
+  if (ep.includes('hf.space') || (ep.includes('/') && !ep.startsWith('http'))) {
+    return ep;
+  }
+  return DEFAULT_FACE_SPACE;
+}
+
+function resetGradioFaceClient(clearCooldown = false) {
+  cachedGradioClient = null;
+  cachedGradioToken = null;
+  cachedGradioSpace = null;
+  if (clearCooldown) {
+    detectFacesCooldownUntil = 0;
+  }
+}
+
+function isDetectFacesInCooldown() {
+  return Date.now() < detectFacesCooldownUntil;
+}
+
+function markDetectFacesCooldown(ms = DETECT_FACES_COOLDOWN_MS) {
+  detectFacesCooldownUntil = Date.now() + Math.max(0, ms);
+}
+
+async function withTimeout(promise, ms, label, onTimeout = null) {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try { if (typeof onTimeout === 'function') onTimeout(); } catch (_) {}
+      const err = new Error(`${label} timed out after ${ms}ms`);
+      err.code = 'TIMEOUT';
+      err.transient = true;
+      reject(err);
+    }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+
+  if (promise && typeof promise.catch === 'function') {
+    promise.catch(() => {});
+  }
+
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const timeoutErr = new Error(`Request to ${url} timed out after ${timeoutMs}ms`);
+      timeoutErr.code = 'TIMEOUT';
+      timeoutErr.transient = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getGradioFaceClient(token = '', endpoint = DEFAULT_FACE_SPACE) {
+  const targetSpace = resolveGradioSpaceTarget(endpoint);
+  const cleanToken = token ? String(token).trim() : '';
+  if (cachedGradioClient && cachedGradioToken === cleanToken && cachedGradioSpace === targetSpace) {
     return cachedGradioClient;
   }
+
   const { Client } = await import('@gradio/client');
-  cachedGradioClient = await Client.connect('oxrynajtae/FaceComparision', token ? { hf_token: token } : {});
-  cachedGradioToken = token;
-  return cachedGradioClient;
+  const connectPromise = Client.connect(targetSpace, cleanToken ? { hf_token: cleanToken } : {});
+  try {
+    const client = await withTimeout(connectPromise, FACE_CONNECT_TIMEOUT_MS, `Connecting to ${targetSpace}`);
+    cachedGradioClient = client;
+    cachedGradioToken = cleanToken;
+    cachedGradioSpace = targetSpace;
+    return client;
+  } catch (err) {
+    resetGradioFaceClient(false);
+    throw err;
+  }
 }
 
 /**
- * Extract 512-dim ArcFace face embedding using /detect_faces on Hugging Face Gradio Space.
+ * Invoke a Gradio endpoint with timeout and cancellation support so a hung Space queue cannot freeze the worker.
  */
-async function detectFaceEmbedding(imagePathOrUrl) {
-  try {
-    const { handle_file } = await import('@gradio/client');
-    const settings = await getAISettings();
-    const client = await getGradioFaceClient(settings.face_api_key);
+async function invokeGradioEndpoint(endpointName, payload, { token = '', endpoint = DEFAULT_FACE_SPACE, timeoutMs = FACE_DETECT_TIMEOUT_MS } = {}) {
+  const client = await getGradioFaceClient(token, endpoint);
 
-    let inputTarget = imagePathOrUrl;
-    if (typeof inputTarget === 'string' && !inputTarget.startsWith('http://') && !inputTarget.startsWith('https://')) {
-      inputTarget = resolveFilePath(imagePathOrUrl) || imagePathOrUrl;
+  if (typeof client.submit !== 'function') {
+    return withTimeout(
+      client.predict(endpointName, payload),
+      timeoutMs,
+      `Gradio ${endpointName}`,
+      () => resetGradioFaceClient(false)
+    );
+  }
+
+  const job = client.submit(endpointName, payload);
+  let aborted = false;
+
+  const consumeJob = (async () => {
+    for await (const msg of job) {
+      if (aborted) break;
+      if (msg && msg.type === 'data') {
+        return msg;
+      }
+      if (msg && msg.type === 'status' && msg.stage === 'error') {
+        const errMsg = typeof msg.message === 'string'
+          ? msg.message
+          : (Array.isArray(msg.message) ? JSON.stringify(msg.message) : `Gradio ${endpointName} failed`);
+        const err = new Error(errMsg);
+        err.transient = true;
+        throw err;
+      }
+    }
+    const endErr = new Error(`Gradio ${endpointName} stream ended without data`);
+    endErr.transient = true;
+    throw endErr;
+  })();
+
+  try {
+    return await withTimeout(consumeJob, timeoutMs, `Gradio ${endpointName}`, () => {
+      aborted = true;
+      try { job.cancel?.().catch(() => {}); } catch (_) {}
+      try { job.close_stream?.(); } catch (_) {}
+      resetGradioFaceClient(false);
+    });
+  } catch (err) {
+    aborted = true;
+    try { job.close_stream?.(); } catch (_) {}
+    if (err.code === 'TIMEOUT' || err.transient) {
+      resetGradioFaceClient(false);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Resolve a local or remote image target for Gradio handle_file(), ensuring missing local files fail fast.
+ */
+function resolveGradioImageTarget(imagePathOrUrl) {
+  if (!imagePathOrUrl || typeof imagePathOrUrl !== 'string') return null;
+  if (/^https?:\/\//i.test(imagePathOrUrl)) {
+    return imagePathOrUrl;
+  }
+  const resolved = resolveFilePath(imagePathOrUrl);
+  if (resolved && fs.existsSync(resolved)) {
+    return resolved;
+  }
+  return null;
+}
+
+function isNoFaceMessage(text) {
+  if (typeof text !== 'string') return false;
+  return text.includes('No face detected') || text.startsWith('❌');
+}
+
+/**
+ * Probe live Gradio Space health for both /compare_faces and /detect_faces.
+ */
+async function probeGradioFaceHealth({ endpoint = DEFAULT_FACE_SPACE, apiKey = '', timeoutMs = 8000 } = {}) {
+  const targetSpace = resolveGradioSpaceTarget(endpoint);
+  await getGradioFaceClient(apiKey, targetSpace);
+
+  const probeEndpoint = async (epName, args) => {
+    try {
+      await invokeGradioEndpoint(epName, args, { token: apiKey, endpoint: targetSpace, timeoutMs });
+      return { ok: true, error: null };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  };
+
+  const [compareRes, detectRes] = await Promise.all([
+    probeEndpoint('/compare_faces', { ref_image_path: null, target_image_path: null }),
+    probeEndpoint('/detect_faces', { img_path: null })
+  ]);
+
+  if (detectRes.ok) {
+    detectFacesCooldownUntil = 0;
+  } else {
+    markDetectFacesCooldown();
+  }
+
+  return {
+    connected: true,
+    space: targetSpace,
+    compareHealthy: compareRes.ok,
+    detectHealthy: detectRes.ok,
+    compareError: compareRes.error,
+    detectError: detectRes.error
+  };
+}
+
+/**
+ * Extract 512-dim ArcFace face embedding using /detect_faces on Hugging Face Gradio Space (or custom /embed API).
+ * Returns { success, embedding?, noFace?, transientError?, error? }.
+ */
+async function detectFaceEmbedding(imagePathOrUrl, options = {}) {
+  try {
+    const settings = await getAISettings();
+    const endpoint = (settings.face_api_endpoint || DEFAULT_FACE_SPACE).trim();
+    const isHF = isHuggingFaceEndpoint(endpoint);
+
+    if (!isHF) {
+      const dataUrl = await imageInputToDataUrl(imagePathOrUrl);
+      if (!dataUrl) {
+        return { success: false, noFace: false, transientError: false, error: 'Image file could not be loaded' };
+      }
+      let embedUrl = endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint;
+      if (!embedUrl.endsWith('/embed')) {
+        embedUrl = `${embedUrl}/embed`;
+      }
+      const headers = { 'Content-Type': 'application/json' };
+      if (settings.face_api_key && settings.face_api_key.trim()) {
+        headers['Authorization'] = `Bearer ${settings.face_api_key.trim()}`;
+      }
+      const res = await fetchWithTimeout(embedUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ image: dataUrl })
+      }, FACE_DETECT_TIMEOUT_MS);
+      if (!res.ok) {
+        return { success: false, noFace: false, transientError: true, error: `Embed API HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      const emb = data.embedding || data.embeddings?.[0];
+      if (!Array.isArray(emb) || emb.length === 0) {
+        return { success: false, noFace: true, transientError: false, error: 'No face embedding returned', faces: [] };
+      }
+      return {
+        success: true,
+        faceCount: 1,
+        embedding: emb,
+        score: data.score ?? 1.0
+      };
     }
 
-    const res = await client.predict('/detect_faces', {
-      img_path: handle_file(inputTarget)
-    });
+    if (!options.bypassCooldown && isDetectFacesInCooldown()) {
+      return {
+        success: false,
+        noFace: false,
+        transientError: true,
+        skippedCooldown: true,
+        error: 'detect_faces temporarily bypassed after recent timeout/queue stall'
+      };
+    }
 
-    if (!res || !res.data || !res.data[0]) {
-      return { success: false, error: 'Empty response from detect_faces' };
+    const inputTarget = resolveGradioImageTarget(imagePathOrUrl);
+    if (!inputTarget) {
+      return {
+        success: false,
+        noFace: false,
+        transientError: false,
+        error: `Image file could not be located (${imagePathOrUrl})`
+      };
+    }
+
+    const { handle_file } = await import('@gradio/client');
+    const timeoutMs = options.timeoutMs || FACE_DETECT_TIMEOUT_MS;
+    const res = await invokeGradioEndpoint(
+      '/detect_faces',
+      { img_path: handle_file(inputTarget) },
+      { token: settings.face_api_key, endpoint, timeoutMs }
+    );
+
+    if (!res || !res.data || res.data[0] === undefined || res.data[0] === null || res.data[0] === '') {
+      return { success: false, noFace: false, transientError: true, error: 'Empty response from detect_faces' };
     }
 
     const rawStr = res.data[0];
-    if (typeof rawStr === 'string' && (rawStr.includes('No face detected') || rawStr.startsWith('❌'))) {
-      return { success: false, error: rawStr, faces: [] };
+    if (isNoFaceMessage(rawStr)) {
+      return { success: false, noFace: true, transientError: false, error: rawStr, faces: [] };
     }
 
-    const faces = typeof rawStr === 'string' ? JSON.parse(rawStr) : rawStr;
+    const parsed = typeof rawStr === 'string' ? JSON.parse(rawStr) : rawStr;
+    if (parsed && !Array.isArray(parsed) && parsed.error) {
+      return { success: false, noFace: isNoFaceMessage(parsed.error), transientError: !isNoFaceMessage(parsed.error), error: parsed.error };
+    }
+    const faces = parsed;
     if (!Array.isArray(faces) || faces.length === 0) {
-      return { success: false, error: 'No faces detected in image', faces: [] };
+      return { success: false, noFace: true, transientError: false, error: 'No faces detected in image', faces: [] };
     }
 
     // Select the face with highest detection score
@@ -1165,8 +1439,13 @@ async function detectFaceEmbedding(imagePathOrUrl) {
       bbox: bestFace.bbox
     };
   } catch (err) {
+    if (err.code === 'TIMEOUT' || err.transient) {
+      markDetectFacesCooldown();
+    }
     return {
       success: false,
+      noFace: false,
+      transientError: true,
       error: `detect_faces failed: ${err.message}`
     };
   }
@@ -1190,36 +1469,62 @@ function computeCosineSimilarity(emb1, emb2) {
 
 /**
  * Compare two faces using either the Hugging Face Gradio Space or configured Face API.
- * Returns { success: boolean, similarity: number, percent: number, match: boolean, error?: string }
+ * Returns { success: boolean, similarity: number, percent: number, match: boolean, noFace?: boolean, referenceNoFace?: boolean, targetNoFace?: boolean, transientError?: boolean, error?: string }
  */
-async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
+async function compareFaces(image1PathOrUrl, image2PathOrUrl, options = {}) {
   const settings = await getAISettings();
-  const endpoint = (settings.face_api_endpoint || 'oxrynajtae/FaceComparision').trim();
-  const isHF = !endpoint || endpoint === 'oxrynajtae/FaceComparision' || endpoint.includes('FaceComparision') || endpoint.includes('hf.space');
+  const endpoint = (settings.face_api_endpoint || DEFAULT_FACE_SPACE).trim();
+  const isHF = isHuggingFaceEndpoint(endpoint);
 
   if (isHF) {
     try {
-      const { handle_file } = await import('@gradio/client');
-      const client = await getGradioFaceClient(settings.face_api_key);
-
-      let p1 = image1PathOrUrl;
-      if (typeof p1 === 'string' && !p1.startsWith('http://') && !p1.startsWith('https://')) {
-        p1 = resolveFilePath(p1) || p1;
-      }
-      let p2 = image2PathOrUrl;
-      if (typeof p2 === 'string' && !p2.startsWith('http://') && !p2.startsWith('https://')) {
-        p2 = resolveFilePath(p2) || p2;
-      }
-
-      const res = await client.predict('/compare_faces', {
-        ref_image_path: handle_file(p1),
-        target_image_path: handle_file(p2)
-      });
-
-      const outputStr = res?.data?.[0] || '';
-      if (outputStr.includes('No face detected') || outputStr.startsWith('❌')) {
+      const p1 = resolveGradioImageTarget(image1PathOrUrl);
+      const p2 = resolveGradioImageTarget(image2PathOrUrl);
+      if (!p1 || !p2) {
         return {
           success: false,
+          noFace: false,
+          transientError: false,
+          percent: 0,
+          similarity: 0,
+          match: false,
+          error: `One or both image files could not be located (${image1PathOrUrl}, ${image2PathOrUrl})`
+        };
+      }
+
+      const { handle_file } = await import('@gradio/client');
+      const timeoutMs = options.timeoutMs || FACE_COMPARE_TIMEOUT_MS;
+      const res = await invokeGradioEndpoint(
+        '/compare_faces',
+        {
+          ref_image_path: handle_file(p1),
+          target_image_path: handle_file(p2)
+        },
+        { token: settings.face_api_key, endpoint, timeoutMs }
+      );
+
+      const outputStr = res?.data?.[0] || '';
+      if (isNoFaceMessage(outputStr)) {
+        const referenceNoFace = /Reference Image/i.test(outputStr);
+        const targetNoFace = /Target Image/i.test(outputStr);
+        return {
+          success: false,
+          noFace: true,
+          referenceNoFace,
+          targetNoFace,
+          transientError: false,
+          error: outputStr,
+          percent: 0,
+          similarity: 0,
+          match: false
+        };
+      }
+
+      if (outputStr.startsWith('⚠️')) {
+        return {
+          success: false,
+          noFace: false,
+          transientError: true,
           error: outputStr,
           percent: 0,
           similarity: 0,
@@ -1241,16 +1546,24 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
       }
 
       return {
-        success: true,
+        success: false,
+        noFace: false,
+        transientError: true,
         similarity: 0,
         percent: 0,
         match: false,
+        error: `Unexpected compare_faces response: ${String(outputStr).slice(0, 150)}`,
         raw: outputStr
       };
     } catch (err) {
       console.warn('[compareFaces] Hugging Face Space compare failed:', err.message);
       return {
         success: false,
+        noFace: false,
+        transientError: true,
+        percent: 0,
+        similarity: 0,
+        match: false,
         error: `Gradio face comparison failed: ${err.message}`
       };
     }
@@ -1263,6 +1576,11 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
   if (!dataUrl1 || !dataUrl2) {
     return {
       success: false,
+      noFace: false,
+      transientError: false,
+      percent: 0,
+      similarity: 0,
+      match: false,
       error: `One or both image files could not be located (${image1PathOrUrl}, ${image2PathOrUrl})`
     };
   }
@@ -1270,6 +1588,11 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
   if (!settings.face_api_endpoint) {
     return {
       success: false,
+      noFace: false,
+      transientError: false,
+      percent: 0,
+      similarity: 0,
+      match: false,
       error: 'Face recognition API endpoint is not configured in AI settings.'
     };
   }
@@ -1287,16 +1610,16 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
   try {
     // If endpoint ends with /embed, fetch embeddings individually and compute cosine similarity
     if (httpEndpoint.endsWith('/embed')) {
-      const res1 = await fetch(httpEndpoint, {
+      const res1 = await fetchWithTimeout(httpEndpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify({ image: dataUrl1 })
-      });
-      const res2 = await fetch(httpEndpoint, {
+      }, FACE_COMPARE_TIMEOUT_MS);
+      const res2 = await fetchWithTimeout(httpEndpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify({ image: dataUrl2 })
-      });
+      }, FACE_COMPARE_TIMEOUT_MS);
       if (!res1.ok || !res2.ok) {
         throw new Error(`Embedding API failed with status ${res1.status} / ${res2.status}`);
       }
@@ -1307,14 +1630,7 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
       if (!emb1 || !emb2 || emb1.length !== emb2.length) {
         throw new Error('Valid embeddings could not be generated for comparison.');
       }
-      // Compute cosine similarity
-      let dot = 0, norm1 = 0, norm2 = 0;
-      for (let i = 0; i < emb1.length; i++) {
-        dot += emb1[i] * emb2[i];
-        norm1 += emb1[i] * emb1[i];
-        norm2 += emb2[i] * emb2[i];
-      }
-      const similarity = dot / (Math.sqrt(norm1) * Math.sqrt(norm2));
+      const similarity = computeCosineSimilarity(emb1, emb2);
       const percent = Math.max(0, Math.min(100, Math.round(similarity * 1000) / 10));
       return {
         success: true,
@@ -1330,25 +1646,25 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
       verifyUrl = `${verifyUrl}/verify`;
     }
 
-    const response = await fetch(verifyUrl, {
+    const response = await fetchWithTimeout(verifyUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         image1: dataUrl1,
         image2: dataUrl2
       })
-    });
+    }, FACE_COMPARE_TIMEOUT_MS);
 
     if (!response.ok) {
       if (response.status === 404 && verifyUrl.endsWith('/verify')) {
-        const fallbackRes = await fetch(httpEndpoint, {
+        const fallbackRes = await fetchWithTimeout(httpEndpoint, {
           method: 'POST',
           headers,
           body: JSON.stringify({
             image1: dataUrl1,
             image2: dataUrl2
           })
-        });
+        }, FACE_COMPARE_TIMEOUT_MS);
         if (fallbackRes.ok) {
           const fbData = await fallbackRes.json();
           return parseFaceApiResponse(fbData, settings);
@@ -1363,6 +1679,11 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl) {
   } catch (err) {
     return {
       success: false,
+      noFace: false,
+      transientError: true,
+      percent: 0,
+      similarity: 0,
+      match: false,
       error: `Face comparison API request failed: ${err.message}`
     };
   }
@@ -1410,5 +1731,10 @@ module.exports = {
   compareFaces,
   detectFaceEmbedding,
   computeCosineSimilarity,
-  getGradioFaceClient
+  getGradioFaceClient,
+  resetGradioFaceClient,
+  isDetectFacesInCooldown,
+  isHuggingFaceEndpoint,
+  resolveGradioSpaceTarget,
+  probeGradioFaceHealth
 };

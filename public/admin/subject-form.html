@@ -2240,6 +2240,8 @@
       pages: 1
     };
     let currentSubjectMedia = [];
+    let pendingMediaPollTimer = null;
+    let pendingMediaPollCount = 0;
 
     // Upload files
     async function uploadFiles(files) {
@@ -2430,6 +2432,24 @@
         }).join('');
 
         renderSubjectMediaPagination();
+
+        if (pendingMediaPollTimer) {
+          clearTimeout(pendingMediaPollTimer);
+          pendingMediaPollTimer = null;
+        }
+        const hasPendingFaceChecks = currentSubjectMedia.some(
+          item => item.face_match_status === 'pending' && (item.face_match_percent === null || item.face_match_percent === undefined)
+        );
+        if (hasPendingFaceChecks && pendingMediaPollCount < 15) {
+          pendingMediaPollCount++;
+          pendingMediaPollTimer = setTimeout(() => {
+            if (document.getElementById('tab-media')?.classList.contains('active')) {
+              loadMedia(mediaPagination.page, mediaPagination.limit);
+            }
+          }, 6000);
+        } else if (!hasPendingFaceChecks) {
+          pendingMediaPollCount = 0;
+        }
         
       } catch (err) {
         grid.innerHTML = '<p class="empty-state">Failed to load media</p>';

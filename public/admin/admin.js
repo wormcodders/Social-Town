@@ -2353,6 +2353,12 @@ function init() {
     showDashboard();
     updateAlertsBadge();
     loadStats();
+
+    setInterval(() => {
+      if (state.user?.token && document.visibilityState === 'visible') {
+        updateAlertsBadge();
+      }
+    }, 30000);
     
     // Check URL hash for initial view
     const validViews = ['overview', 'subjects', 'users', 'media-library', 'traffic', 'alerts', 'ai-config', 'ui-settings', 'errors'];
@@ -4191,7 +4197,11 @@ async function testFaceConnection() {
     });
 
     if (indicator) {
-      if (res.success) {
+      if (res.success && res.warning) {
+        indicator.className = 'test-result-indicator warning';
+        indicator.textContent = '⚠ ' + (res.message || 'Face API partially degraded');
+        showToast(res.message, 'warning');
+      } else if (res.success) {
         indicator.className = 'test-result-indicator success';
         indicator.textContent = '✓ ' + (res.message || 'Connected to Face API!');
         showToast(res.message, 'success');
@@ -4429,10 +4439,13 @@ async function triggerDuplicateScan() {
   try {
     const res = await api('/api/admin/ai/scan-duplicates', { method: 'POST' });
     showToast(res.message || 'Started duplication scan', 'success');
-    setTimeout(() => {
-      if (typeof loadFacialAlerts === 'function') loadFacialAlerts();
-      if (typeof loadAIAlerts === 'function') loadAIAlerts();
-    }, 2500);
+    const refresh = () => {
+      if (state.view === 'alerts' && typeof loadFacialAlerts === 'function') loadFacialAlerts(alertsPage);
+      else if (typeof updateAlertsBadge === 'function') updateAlertsBadge();
+      if (state.view === 'ai-config' && typeof loadAIAlerts === 'function') loadAIAlerts();
+    };
+    setTimeout(refresh, 2500);
+    setTimeout(refresh, 8000);
   } catch (err) {
     showToast('Failed to start scan: ' + err.message, 'error');
   }
@@ -4442,10 +4455,13 @@ async function triggerConsistencyScan() {
   try {
     const res = await api('/api/admin/ai/scan-consistency', { method: 'POST' });
     showToast(res.message || 'Started consistency scan', 'success');
-    setTimeout(() => {
-      if (typeof loadFacialAlerts === 'function') loadFacialAlerts();
-      if (typeof loadAIAlerts === 'function') loadAIAlerts();
-    }, 2500);
+    const refresh = () => {
+      if (state.view === 'alerts' && typeof loadFacialAlerts === 'function') loadFacialAlerts(alertsPage);
+      else if (typeof updateAlertsBadge === 'function') updateAlertsBadge();
+      if (state.view === 'ai-config' && typeof loadAIAlerts === 'function') loadAIAlerts();
+    };
+    setTimeout(refresh, 2500);
+    setTimeout(refresh, 8000);
   } catch (err) {
     showToast('Failed to start scan: ' + err.message, 'error');
   }
@@ -4456,15 +4472,23 @@ async function loadAIAlerts() {
   if (!container) return;
 
   try {
-    const res = await api('/api/admin/ai/alerts');
+    const res = await api('/api/admin/ai/alerts?page=1&limit=50');
     const alerts = res.alerts || [];
+    const total = res.total ?? alerts.length;
 
     if (alerts.length === 0) {
       container.innerHTML = `<div class="empty-state" style="padding: 1.5rem;"><p>No active alerts. All profiles and media are consistent.</p></div>`;
       return;
     }
 
-    container.innerHTML = alerts.map(a => {
+    const overflowNote = total > alerts.length
+      ? `<div style="padding: 0.65rem 0.9rem; margin-bottom: 0.75rem; border-radius: 8px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25); font-size: 0.85rem; display: flex; justify-content: space-between; align-items: center;">
+           <span>Showing latest <strong>${alerts.length}</strong> of <strong>${total}</strong> active alerts.</span>
+           <a href="#alerts" onclick="showView('alerts'); return false;" style="font-weight: 600; color: var(--primary);">View all in Facial Alerts &rarr;</a>
+         </div>`
+      : '';
+
+    container.innerHTML = overflowNote + alerts.map(a => {
       const isDuplicate = a.type === 'duplicate_profile';
       const simPercent = Math.round(a.similarity_percent);
       return `
@@ -4516,28 +4540,42 @@ async function dismissAIAlert(id) {
 
 // ─── Facial Alerts View Management ──────────────────────
 let currentAlertFilter = 'all';
+let alertsPage = 1;
+const alertsLimit = 50;
 let cachedAlertsData = null;
 
-async function loadFacialAlerts() {
+function mapAlertFilterToApiType(filterType) {
+  if (filterType === 'duplicate') return 'duplicate_profile';
+  if (filterType === 'inconsistency') return 'media_inconsistency';
+  return 'all';
+}
+
+async function loadFacialAlerts(page = 1) {
   const container = document.getElementById('facial-alerts-list');
   if (!container) return;
+  alertsPage = Math.max(1, parseInt(page, 10) || 1);
   container.innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading facial consistency alerts...</p></div>';
 
   try {
-    const data = await api('/api/admin/ai/alerts');
+    const apiType = mapAlertFilterToApiType(currentAlertFilter);
+    const data = await api(`/api/admin/ai/alerts?page=${alertsPage}&limit=${alertsLimit}&type=${encodeURIComponent(apiType)}`);
+    if (data.pagination && alertsPage > data.pagination.pages && data.pagination.pages >= 1) {
+      return loadFacialAlerts(data.pagination.pages);
+    }
     cachedAlertsData = data;
     renderFacialAlerts(currentAlertFilter);
+    renderFacialAlertsPagination(data.pagination);
     updateAlertStats(data);
-    updateAlertsBadge(data.total || 0);
+    updateAlertsBadge(data.total ?? 0);
   } catch (err) {
     container.innerHTML = `<div class="error-state"><p>Failed to load alerts: ${escapeHtml(err.message)}</p></div>`;
   }
 }
 
 function updateAlertStats(data) {
-  const total = data.total || (data.alerts ? data.alerts.length : 0);
-  const duplicates = data.duplicates ? data.duplicates.length : 0;
-  const media = data.mediaInconsistencies ? data.mediaInconsistencies.length : 0;
+  const total = data.total ?? (data.alerts ? data.alerts.length : 0);
+  const duplicates = data.duplicateCount ?? (data.duplicates ? data.duplicates.length : 0);
+  const media = data.inconsistencyCount ?? (data.mediaInconsistencies ? data.mediaInconsistencies.length : 0);
 
   const totalEl = document.getElementById('alert-stat-total');
   const dupEl = document.getElementById('alert-stat-duplicates');
@@ -4545,6 +4583,7 @@ function updateAlertStats(data) {
   const pillAll = document.getElementById('pill-count-all');
   const pillDup = document.getElementById('pill-count-dup');
   const pillMedia = document.getElementById('pill-count-media');
+  const dismissAllBtn = document.getElementById('btn-dismiss-all-alerts');
 
   if (totalEl) totalEl.textContent = total;
   if (dupEl) dupEl.textContent = duplicates;
@@ -4552,6 +4591,7 @@ function updateAlertStats(data) {
   if (pillAll) pillAll.textContent = total;
   if (pillDup) pillDup.textContent = duplicates;
   if (pillMedia) pillMedia.textContent = media;
+  if (dismissAllBtn) dismissAllBtn.style.display = total > 0 ? 'inline-flex' : 'none';
 }
 
 async function updateAlertsBadge(count) {
@@ -4560,9 +4600,8 @@ async function updateAlertsBadge(count) {
   
   if (count === undefined) {
     try {
-      const data = await api('/api/admin/ai/alerts');
-      cachedAlertsData = data;
-      count = data.total || 0;
+      const data = await api('/api/admin/ai/alerts?page=1&limit=1');
+      count = data.total ?? 0;
       updateAlertStats(data);
     } catch (e) {
       count = 0;
@@ -4579,10 +4618,33 @@ async function updateAlertsBadge(count) {
 
 function filterFacialAlerts(filterType) {
   currentAlertFilter = filterType;
+  alertsPage = 1;
   document.querySelectorAll('#alerts-filter-pills .filter-pill').forEach(pill => {
     pill.classList.toggle('active', pill.dataset.filter === filterType);
   });
-  renderFacialAlerts(filterType);
+  loadFacialAlerts(1);
+}
+
+function renderFacialAlertsPagination(p) {
+  const container = document.getElementById('facial-alerts-pagination');
+  if (!container) return;
+  if (!p || p.total <= 0 || p.pages <= 1) {
+    container.style.display = 'none';
+    container.innerHTML = '';
+    return;
+  }
+  const start = (p.page - 1) * p.limit + 1;
+  const end = Math.min(p.page * p.limit, p.total);
+  container.style.display = 'flex';
+  container.innerHTML = `
+    <button type="button" class="pagination-btn" ${p.page <= 1 ? 'disabled' : ''} onclick="loadFacialAlerts(${p.page - 1})">
+      &laquo; Prev
+    </button>
+    <span class="pagination-info">Showing ${start}–${end} of ${p.total} alerts (Page ${p.page} of ${p.pages})</span>
+    <button type="button" class="pagination-btn" ${p.page >= p.pages ? 'disabled' : ''} onclick="loadFacialAlerts(${p.page + 1})">
+      Next &raquo;
+    </button>
+  `;
 }
 
 function renderFacialAlerts(filterType = 'all') {
@@ -4659,9 +4721,27 @@ async function dismissFacialAlert(id) {
   try {
     await api(`/api/admin/ai/alerts/${id}/dismiss`, { method: 'POST' });
     showToast('Alert dismissed', 'success');
-    loadFacialAlerts();
+    loadFacialAlerts(alertsPage);
   } catch (err) {
     showToast('Failed to dismiss alert: ' + err.message, 'error');
+  }
+}
+
+async function dismissAllFacialAlerts() {
+  const apiType = mapAlertFilterToApiType(currentAlertFilter);
+  const label = apiType === 'duplicate_profile'
+    ? 'all duplicate profile alerts'
+    : (apiType === 'media_inconsistency' ? 'all media inconsistency alerts' : 'all active facial alerts');
+  if (!confirm(`Dismiss ${label}?`)) return;
+  try {
+    const res = await api('/api/admin/ai/alerts/dismiss-all', {
+      method: 'POST',
+      body: JSON.stringify({ type: apiType })
+    });
+    showToast(`Dismissed ${res.changes || 0} alert(s)`, 'success');
+    loadFacialAlerts(1);
+  } catch (err) {
+    showToast('Failed to dismiss alerts: ' + err.message, 'error');
   }
 }
 
@@ -5941,6 +6021,7 @@ window.dismissAIAlert = dismissAIAlert;
 window.loadFacialAlerts = loadFacialAlerts;
 window.filterFacialAlerts = filterFacialAlerts;
 window.dismissFacialAlert = dismissFacialAlert;
+window.dismissAllFacialAlerts = dismissAllFacialAlerts;
 window.sendUserMessage = sendUserMessage;
 window.deleteUserMessage = deleteUserMessage;
 window.loadUISettings = loadUISettings;
