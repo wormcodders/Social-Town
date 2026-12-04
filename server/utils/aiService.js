@@ -1298,7 +1298,72 @@ function resolveGradioImageTarget(imagePathOrUrl) {
 
 function isNoFaceMessage(text) {
   if (typeof text !== 'string') return false;
-  return text.includes('No face detected') || text.startsWith('❌');
+  const normalized = text.trim();
+  return /no face detected/i.test(normalized) ||
+         /could not detect.*face/i.test(normalized) ||
+         normalized.startsWith('❌');
+}
+
+/**
+ * Parse text/markdown output returned by Gradio /compare_faces (including negative cosine similarity values).
+ */
+function parseGradioCompareOutput(rawOutput, consistencyThreshold = 60) {
+  const outputStr = String(rawOutput ?? '').trim();
+  if (isNoFaceMessage(outputStr)) {
+    const referenceNoFace = /Reference Image/i.test(outputStr);
+    const targetNoFace = /Target Image/i.test(outputStr);
+    return {
+      success: false,
+      noFace: true,
+      referenceNoFace,
+      targetNoFace,
+      transientError: false,
+      error: outputStr,
+      percent: 0,
+      similarity: 0,
+      match: false
+    };
+  }
+
+  if (outputStr.startsWith('⚠️')) {
+    return {
+      success: false,
+      noFace: false,
+      transientError: true,
+      error: outputStr,
+      percent: 0,
+      similarity: 0,
+      match: false
+    };
+  }
+
+  const match = outputStr.match(/(?:Similarity\s*Score|Cosine\s*Similarity|Similarity)\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(%)?/i);
+  if (match) {
+    const score = parseFloat(match[1]);
+    const isPercent = Boolean(match[2]) || (score > 1.05 && score <= 100);
+    const percent = isPercent
+      ? Math.max(0, Math.min(100, Math.round(score * 10) / 10))
+      : Math.max(0, Math.min(100, Math.round(score * 1000) / 10));
+    const similarity = isPercent ? percent / 100 : score;
+    return {
+      success: true,
+      similarity,
+      percent,
+      match: percent >= (consistencyThreshold || 60),
+      raw: outputStr
+    };
+  }
+
+  return {
+    success: false,
+    noFace: false,
+    transientError: true,
+    similarity: 0,
+    percent: 0,
+    match: false,
+    error: `Unexpected compare_faces response: ${String(outputStr).slice(0, 150)}`,
+    raw: outputStr
+  };
 }
 
 /**
@@ -1503,58 +1568,7 @@ async function compareFaces(image1PathOrUrl, image2PathOrUrl, options = {}) {
         { token: settings.face_api_key, endpoint, timeoutMs }
       );
 
-      const outputStr = res?.data?.[0] || '';
-      if (isNoFaceMessage(outputStr)) {
-        const referenceNoFace = /Reference Image/i.test(outputStr);
-        const targetNoFace = /Target Image/i.test(outputStr);
-        return {
-          success: false,
-          noFace: true,
-          referenceNoFace,
-          targetNoFace,
-          transientError: false,
-          error: outputStr,
-          percent: 0,
-          similarity: 0,
-          match: false
-        };
-      }
-
-      if (outputStr.startsWith('⚠️')) {
-        return {
-          success: false,
-          noFace: false,
-          transientError: true,
-          error: outputStr,
-          percent: 0,
-          similarity: 0,
-          match: false
-        };
-      }
-
-      const match = outputStr.match(/Similarity Score:\s*([\d\.]+)/i);
-      if (match) {
-        const score = parseFloat(match[1]);
-        const percent = Math.max(0, Math.min(100, Math.round(score * 1000) / 10));
-        return {
-          success: true,
-          similarity: score,
-          percent,
-          match: percent >= (settings.face_consistency_threshold || 60),
-          raw: outputStr
-        };
-      }
-
-      return {
-        success: false,
-        noFace: false,
-        transientError: true,
-        similarity: 0,
-        percent: 0,
-        match: false,
-        error: `Unexpected compare_faces response: ${String(outputStr).slice(0, 150)}`,
-        raw: outputStr
-      };
+      return parseGradioCompareOutput(res?.data?.[0], settings.face_consistency_threshold || 60);
     } catch (err) {
       console.warn('[compareFaces] Hugging Face Space compare failed:', err.message);
       return {
@@ -1736,5 +1750,6 @@ module.exports = {
   isDetectFacesInCooldown,
   isHuggingFaceEndpoint,
   resolveGradioSpaceTarget,
-  probeGradioFaceHealth
+  probeGradioFaceHealth,
+  parseGradioCompareOutput
 };

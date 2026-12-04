@@ -11,6 +11,10 @@ const {
 } = require('./aiService');
 
 const AI_TASK_TIMEOUT_MS = parseInt(process.env.AI_TASK_TIMEOUT_MS || '180000', 10);
+const AI_SUBJECT_TASK_TIMEOUT_MS = parseInt(
+  process.env.AI_SUBJECT_TASK_TIMEOUT_MS || (process.env.AI_TASK_TIMEOUT_MS ? String(AI_TASK_TIMEOUT_MS) : '600000'),
+  10
+);
 const ERROR_LOG_THROTTLE_MS = 5 * 60 * 1000;
 
 // Deduplicated in-memory queue with hard task-timeout protection
@@ -73,7 +77,7 @@ function runWithTaskTimeout(fn, timeoutMs, key) {
   });
 }
 
-function enqueue(task, key = null, { force = false } = {}) {
+function enqueue(task, key = null, { force = false, timeoutMs = AI_TASK_TIMEOUT_MS } = {}) {
   if (key) {
     if (queuedKeys.has(key) || currentTaskKey === key) {
       return false;
@@ -86,7 +90,7 @@ function enqueue(task, key = null, { force = false } = {}) {
     }
     queuedKeys.add(key);
   }
-  queue.push({ fn: task, key });
+  queue.push({ fn: task, key, timeoutMs });
   processQueue();
   return true;
 }
@@ -99,12 +103,12 @@ async function processQueue() {
     while (queue.length > 0) {
       const item = queue.shift();
       if (!item) continue;
-      const { fn, key } = item;
+      const { fn, key, timeoutMs } = item;
       currentTaskKey = key || 'task';
       currentTaskStartedAt = Date.now();
 
       try {
-        await runWithTaskTimeout(fn, AI_TASK_TIMEOUT_MS, currentTaskKey);
+        await runWithTaskTimeout(fn, timeoutMs || AI_TASK_TIMEOUT_MS, currentTaskKey);
         lastCompletedAt = new Date().toISOString();
       } catch (err) {
         lastError = err.message;
@@ -285,6 +289,8 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
         matchPercent = 0;
         successfulComparisons++;
         consecutiveTransientErrors = 0;
+      } else if (result.transientError === false) {
+        console.warn(`[AI Worker Stage 1] Skipping comparison with subject ${other.id} (unreadable image): ${result.error}`);
       } else {
         consecutiveTransientErrors++;
         if (consecutiveTransientErrors >= 3) {
@@ -600,7 +606,7 @@ function queueAvatarDuplicationCheck(subjectId, options = {}) {
       return;
     }
     await runSubjectUniquenessCheck(subjectId, options);
-  }, `subject:${subjectId}`, { force });
+  }, `subject:${subjectId}`, { force, timeoutMs: AI_SUBJECT_TASK_TIMEOUT_MS });
 }
 
 /**
