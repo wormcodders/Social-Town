@@ -2622,7 +2622,8 @@ function renderMediaGrid() {
     const filename = media.original_url ? media.original_url.split('/').pop() : 'media';
     
     const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || media.streamtape_url || (media.original_url && media.original_url.includes('streamtape')));
-    const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.backup_url && media.backup_url.includes('catbox')) || (media.original_url && media.original_url.includes('catbox')));
+    const hasCatboxUrl = Boolean((media.backup_url && media.backup_url.includes('catbox')) || (media.original_url && media.original_url.includes('catbox')));
+    const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.catbox_status !== 'failed' && hasCatboxUrl));
     const isDualFailed = media.type === 'video' && !isStreamtapeReady && !isCatboxReady;
     const isPartialFailed = media.type === 'video' && (!isStreamtapeReady || !isCatboxReady) && !isDualFailed;
 
@@ -2690,7 +2691,8 @@ function renderMediaList() {
     const filename = media.original_url ? media.original_url.split('/').pop() : 'media';
     
     const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || media.streamtape_url || (media.original_url && media.original_url.includes('streamtape')));
-    const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.backup_url && media.backup_url.includes('catbox')) || (media.original_url && media.original_url.includes('catbox')));
+    const hasCatboxUrl = Boolean((media.backup_url && media.backup_url.includes('catbox')) || (media.original_url && media.original_url.includes('catbox')));
+    const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.catbox_status !== 'failed' && hasCatboxUrl));
     const isDualFailed = media.type === 'video' && !isStreamtapeReady && !isCatboxReady;
     const isPartialFailed = media.type === 'video' && (!isStreamtapeReady || !isCatboxReady) && !isDualFailed;
 
@@ -2899,12 +2901,12 @@ function showMediaDetail(mediaId) {
   const isImage = media.type === 'image';
   const filename = media.original_url ? media.original_url.split('/').pop() : `media_${media.id}`;
   
-  const catboxUrl = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
+  const catboxUrl = (media.catbox_status === 'failed') ? '' : (media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : ''));
   const streamtapeUrl = media.streamtape_url || (media.streamtape_id ? `https://streamta.pe/e/${media.streamtape_id}` : (media.original_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(media.original_url) ? media.original_url : ''));
   const posterUrl = media.thumb_url || '';
 
   const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || streamtapeUrl);
-  const isCatboxReady = Boolean(media.catbox_status === 'ready' || catboxUrl);
+  const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.catbox_status !== 'failed' && catboxUrl));
   const hasLocalBackup = Boolean(media.local_path && media.local_path.trim());
   const isVideo = media.type === 'video';
   const isDualFailed = isVideo && !isStreamtapeReady && !isCatboxReady;
@@ -2953,6 +2955,7 @@ function showMediaDetail(mediaId) {
             ${posterUrl ? `poster="${posterUrl}"` : ''} 
             controls 
             playsinline 
+            onerror="handleAdminVideoPlaybackError(${media.id}, '${streamtapeUrl ? 'streamtape' : ''}', ${hasLocalBackup})"
             style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
           ></video>
           <div style="width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px; gap: 8px;">
@@ -3237,9 +3240,10 @@ function switchAdminMediaPreview(mediaId, target) {
   const container = document.getElementById(`admin-player-container-${mediaId}`);
   if (!container) return;
 
-  const catboxUrl = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
+  const catboxUrl = (media.catbox_status === 'failed') ? '' : (media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : ''));
   const streamtapeUrl = media.streamtape_url || (media.streamtape_id ? `https://streamta.pe/e/${media.streamtape_id}` : (media.original_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(media.original_url) ? media.original_url : ''));
   const posterUrl = media.thumb_url || '';
+  const hasLocalBackup = Boolean(media.local_path && media.local_path.trim());
 
   if (target === 'streamtape') {
     container.innerHTML = `
@@ -3250,7 +3254,11 @@ function switchAdminMediaPreview(mediaId, target) {
           <button type="button" class="btn btn-sm" onclick="switchAdminMediaPreview(${mediaId}, 'catbox')" style="font-size: 11px; padding: 4px 10px; background: #1e293b; color: #fff; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; cursor: pointer;">
             📁 Switch to Catbox.moe
           </button>
-        ` : ''}
+        ` : `
+          <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${mediaId}, 'catbox', ${hasLocalBackup})" style="font-size: 11px; padding: 4px 8px; background: #7f1d1d; color: #fff; border: 1px solid #ef4444; border-radius: 4px; cursor: pointer;">
+            ↻ ${hasLocalBackup ? 'Retry Catbox' : 'Retry Catbox (Upload from PC)'}
+          </button>
+        `}
       </div>
     `;
   } else {
@@ -3262,6 +3270,7 @@ function switchAdminMediaPreview(mediaId, target) {
         controls 
         autoplay 
         playsinline 
+        onerror="handleAdminVideoPlaybackError(${mediaId}, '${streamtapeUrl ? 'streamtape' : ''}', ${hasLocalBackup})"
         style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
       ></video>
       <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px;">
@@ -3278,6 +3287,31 @@ function switchAdminMediaPreview(mediaId, target) {
   }
 }
 window.switchAdminMediaPreview = switchAdminMediaPreview;
+
+function handleAdminVideoPlaybackError(mediaId, fallbackTarget = '', hasLocalBackup = false) {
+  const container = document.getElementById(`admin-player-container-${mediaId}`);
+  if (!container) return;
+  if (container.querySelector('.video-playback-error-banner')) return;
+
+  const banner = document.createElement('div');
+  banner.className = 'video-playback-error-banner';
+  banner.style.cssText = 'width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(185, 28, 28, 0.92); color: #fff; font-size: 11px; gap: 8px;';
+  banner.innerHTML = `
+    <span>⚠️ Catbox video failed to play (empty/unsupported file).</span>
+    <div style="display: flex; gap: 6px; align-items: center;">
+      ${fallbackTarget === 'streamtape' ? `
+        <button type="button" class="btn btn-sm" onclick="switchAdminMediaPreview(${mediaId}, 'streamtape')" style="font-size: 11px; padding: 3px 8px; background: #fff; color: #b91c1c; font-weight: 600; border: none; border-radius: 4px; cursor: pointer;">
+          ⚡ Play via Streamtape
+        </button>
+      ` : ''}
+      <button type="button" class="btn btn-sm" onclick="retryMediaUpload(${mediaId}, 'catbox', ${Boolean(hasLocalBackup)})" style="font-size: 11px; padding: 3px 8px; background: rgba(255,255,255,0.2); color: #fff; border: 1px solid rgba(255,255,255,0.4); border-radius: 4px; cursor: pointer;">
+        ↻ Retry Catbox from PC
+      </button>
+    </div>
+  `;
+  container.appendChild(banner);
+}
+window.handleAdminVideoPlaybackError = handleAdminVideoPlaybackError;
 
 async function deleteMedia(mediaId) {
   if (!confirm('Are you sure you want to delete this media? This action cannot be undone.')) return;

@@ -1822,12 +1822,15 @@ const Dashboard = {
 
       const uploadedCount = data.uploaded ? data.uploaded.length : (data.files?.filter(f => f.success).length || 0);
       const errList = data.errors || [];
+      const warnList = data.warnings || [];
 
       if (typeof Toast !== 'undefined') {
         if (errList.length > 0 && uploadedCount === 0) {
           Toast.show(errList[0].error || 'Media upload failed', { type: 'error' });
         } else if (errList.length > 0) {
           Toast.show(`${uploadedCount} uploaded, ${errList.length} failed: ${errList[0].error || 'Upload error'}`, { type: 'warning' });
+        } else if (warnList.length > 0) {
+          Toast.show(warnList[0], { type: 'warning' });
         } else {
           Toast.show(`${uploadedCount || 1} media file(s) uploaded and published!`, { type: 'success' });
         }

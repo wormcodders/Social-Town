@@ -14,8 +14,34 @@ if (!fs.existsSync(dataDir)) {
 // SQLite Setup (Local Default & Resilient Fallback)
 // -------------------------------------------------------------
 const sqliteDb = new sqlite3.Database(config.DB_PATH);
-sqliteDb.run('PRAGMA journal_mode = WAL');
-sqliteDb.run('PRAGMA foreign_keys = ON');
+
+const sqliteRun = (sql, params = []) => new Promise((resolve, reject) => {
+  sqliteDb.run(sql, params, function (err) {
+    if (err) reject(err);
+    else resolve(this);
+  });
+});
+
+const sqliteAll = (sql, params = []) => new Promise((resolve, reject) => {
+  sqliteDb.all(sql, params, (err, rows) => {
+    if (err) reject(err);
+    else resolve(rows || []);
+  });
+});
+
+const sqliteGet = (sql, params = []) => new Promise((resolve, reject) => {
+  sqliteDb.get(sql, params, (err, row) => {
+    if (err) reject(err);
+    else resolve(row || null);
+  });
+});
+
+const sqliteExec = (sql) => new Promise((resolve, reject) => {
+  sqliteDb.exec(sql, (err) => {
+    if (err) reject(err);
+    else resolve();
+  });
+});
 
 // -------------------------------------------------------------
 // Active Engine State & Supabase Pool
@@ -119,12 +145,7 @@ const dbRun = async (sql, params = []) => {
     }
   }
 
-  return new Promise((resolve, reject) => {
-    sqliteDb.run(sql, params, function (err) {
-      if (err) reject(err);
-      else resolve(this);
-    });
-  });
+  return sqliteRun(sql, params);
 };
 
 /**
@@ -146,12 +167,7 @@ const dbAll = async (sql, params = []) => {
     }
   }
 
-  return new Promise((resolve, reject) => {
-    sqliteDb.all(sql, params, (err, rows) => {
-      if (err) reject(err);
-      else resolve(rows);
-    });
-  });
+  return sqliteAll(sql, params);
 };
 
 /**
@@ -173,12 +189,7 @@ const dbGet = async (sql, params = []) => {
     }
   }
 
-  return new Promise((resolve, reject) => {
-    sqliteDb.get(sql, params, (err, row) => {
-      if (err) reject(err);
-      else resolve(row);
-    });
-  });
+  return sqliteGet(sql, params);
 };
 
 // -------------------------------------------------------------
@@ -698,7 +709,17 @@ async function testSupabase(connectionString) {
 // -------------------------------------------------------------
 // Run SQLite Migrations (Always kept ready as fallback)
 // -------------------------------------------------------------
-function runMigrations() {
+async function ensureSqliteColumns(tableName, columns) {
+  const cols = await sqliteAll(`PRAGMA table_info(${tableName})`);
+  const colNames = cols.map(c => c.name);
+  for (const [colName, colDef] of columns) {
+    if (!colNames.includes(colName)) {
+      await sqliteRun(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
+}
+
+async function runMigrations() {
   const migrations = [
     "CREATE TABLE IF NOT EXISTS admins (",
     "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
@@ -711,9 +732,14 @@ function runMigrations() {
     "  username TEXT UNIQUE NOT NULL,",
     "  email TEXT UNIQUE NOT NULL,",
     "  password_hash TEXT NOT NULL,",
+    "  display_name TEXT DEFAULT '',",
     "  bio TEXT DEFAULT '',",
     "  avatar_url TEXT DEFAULT '',",
-    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP",
+    "  is_admin INTEGER DEFAULT 0,",
+    "  is_active INTEGER DEFAULT 1,",
+    "  status TEXT DEFAULT 'active',",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
+    "  updated_at DATETIME DEFAULT NULL",
     ");",
     "CREATE TABLE IF NOT EXISTS subjects (",
     "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
@@ -721,8 +747,17 @@ function runMigrations() {
     "  name TEXT NOT NULL,",
     "  bio TEXT DEFAULT '',",
     "  avatar_url TEXT DEFAULT '',",
+    "  country TEXT DEFAULT '',",
+    "  age INTEGER DEFAULT NULL,",
     "  is_featured INTEGER DEFAULT 0,",
     "  is_active INTEGER DEFAULT 1,",
+    "  status TEXT DEFAULT 'active',",
+    "  duplicate_match_percent REAL DEFAULT NULL,",
+    "  duplicate_match_subject_id INTEGER DEFAULT NULL,",
+    "  uniqueness_score REAL DEFAULT 100.0,",
+    "  view_count INTEGER DEFAULT 0,",
+    "  user_id INTEGER DEFAULT NULL,",
+    "  embedding TEXT DEFAULT '',",
     "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
     "  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP",
     ");",
@@ -731,9 +766,27 @@ function runMigrations() {
     "  subject_id INTEGER NOT NULL,",
     "  type TEXT NOT NULL,",
     "  original_url TEXT NOT NULL,",
+    "  backup_url TEXT DEFAULT '',",
+    "  streamtape_id TEXT DEFAULT '',",
+    "  catbox_id TEXT DEFAULT '',",
+    "  streamtape_url TEXT DEFAULT '',",
     "  thumb_url TEXT DEFAULT '',",
     "  caption TEXT DEFAULT '',",
     "  sort_order INTEGER DEFAULT 0,",
+    "  view_count INTEGER DEFAULT 0,",
+    "  share_count INTEGER DEFAULT 0,",
+    "  status TEXT DEFAULT 'active',",
+    "  face_match_percent REAL DEFAULT NULL,",
+    "  face_match_status TEXT DEFAULT 'pending',",
+    "  face_match_checked_at DATETIME DEFAULT NULL,",
+    "  user_id INTEGER DEFAULT NULL,",
+    "  storage_provider TEXT DEFAULT 'local',",
+    "  external_id TEXT DEFAULT '',",
+    "  embedding TEXT DEFAULT '',",
+    "  file_size INTEGER DEFAULT 0,",
+    "  local_path TEXT DEFAULT '',",
+    "  streamtape_status TEXT DEFAULT '',",
+    "  catbox_status TEXT DEFAULT '',",
     "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
     "  FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE",
     ");",
@@ -796,6 +849,8 @@ function runMigrations() {
     "  auto_check_enabled INTEGER DEFAULT 1,",
     "  imglink_api_key TEXT DEFAULT '',",
     "  catbox_userhash TEXT DEFAULT '',",
+    "  streamtape_login TEXT DEFAULT '',",
+    "  streamtape_key TEXT DEFAULT '',",
     "  storage_provider TEXT DEFAULT 'cloud',",
     "  supabase_connection_string TEXT DEFAULT '',",
     "  database_provider TEXT DEFAULT 'sqlite',",
@@ -889,223 +944,184 @@ function runMigrations() {
     "CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);"
   ].join('\n');
 
-  sqliteDb.exec(migrations, (err) => {
-    if (err) console.error('Migration error:', err);
+  try {
+    await sqliteRun('PRAGMA journal_mode = WAL');
+    await sqliteRun('PRAGMA foreign_keys = ON');
+    await sqliteExec(migrations);
 
-    // Safe column migrations for users
-    sqliteDb.all('PRAGMA table_info(users)', (err, cols) => {
-      if (cols) {
-        const colNames = cols.map(c => c.name);
-        if (!colNames.includes('display_name')) sqliteDb.run("ALTER TABLE users ADD COLUMN display_name TEXT DEFAULT ''");
-        if (!colNames.includes('is_admin')) sqliteDb.run('ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0');
-        if (!colNames.includes('is_active')) sqliteDb.run('ALTER TABLE users ADD COLUMN is_active INTEGER DEFAULT 1');
-        if (!colNames.includes('status')) sqliteDb.run("ALTER TABLE users ADD COLUMN status TEXT DEFAULT 'active'");
-        if (!colNames.includes('updated_at')) sqliteDb.run('ALTER TABLE users ADD COLUMN updated_at DATETIME DEFAULT NULL');
-      }
-    });
+    // Safe sequential column migrations for existing SQLite databases
+    await ensureSqliteColumns('users', [
+      ['display_name', "TEXT DEFAULT ''"],
+      ['is_admin', 'INTEGER DEFAULT 0'],
+      ['is_active', 'INTEGER DEFAULT 1'],
+      ['status', "TEXT DEFAULT 'active'"],
+      ['updated_at', 'DATETIME DEFAULT NULL']
+    ]);
 
-    // Safe column migrations for subjects
-    sqliteDb.all('PRAGMA table_info(subjects)', (err, cols) => {
-      if (cols) {
-        const colNames = cols.map(c => c.name);
-        if (!colNames.includes('country')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN country TEXT DEFAULT ''");
-        if (!colNames.includes('age')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN age INTEGER DEFAULT NULL");
-        if (!colNames.includes('status')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN status TEXT DEFAULT 'active'");
-        if (!colNames.includes('duplicate_match_percent')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN duplicate_match_percent REAL DEFAULT NULL");
-        if (!colNames.includes('duplicate_match_subject_id')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN duplicate_match_subject_id INTEGER DEFAULT NULL");
-        if (!colNames.includes('user_id')) {
-          sqliteDb.run("ALTER TABLE subjects ADD COLUMN user_id INTEGER DEFAULT NULL", (alterErr) => {
-            if (!alterErr) sqliteDb.run("CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id)");
-          });
-        }
-        if (!colNames.includes('embedding')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN embedding TEXT DEFAULT ''");
-        if (!colNames.includes('uniqueness_score')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN uniqueness_score REAL DEFAULT 100.0");
-        if (!colNames.includes('view_count')) sqliteDb.run("ALTER TABLE subjects ADD COLUMN view_count INTEGER DEFAULT 0");
-      }
-    });
+    await ensureSqliteColumns('subjects', [
+      ['country', "TEXT DEFAULT ''"],
+      ['age', 'INTEGER DEFAULT NULL'],
+      ['status', "TEXT DEFAULT 'active'"],
+      ['duplicate_match_percent', 'REAL DEFAULT NULL'],
+      ['duplicate_match_subject_id', 'INTEGER DEFAULT NULL'],
+      ['user_id', 'INTEGER DEFAULT NULL'],
+      ['embedding', "TEXT DEFAULT ''"],
+      ['uniqueness_score', 'REAL DEFAULT 100.0'],
+      ['view_count', 'INTEGER DEFAULT 0']
+    ]);
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id)');
 
-    // Safe column migrations for media
-    sqliteDb.all('PRAGMA table_info(media)', (err, cols) => {
-      if (cols) {
-        const colNames = cols.map(c => c.name);
-        if (!colNames.includes('status')) sqliteDb.run("ALTER TABLE media ADD COLUMN status TEXT DEFAULT 'active'");
-        if (!colNames.includes('view_count')) sqliteDb.run("ALTER TABLE media ADD COLUMN view_count INTEGER DEFAULT 0");
-        if (!colNames.includes('share_count')) sqliteDb.run("ALTER TABLE media ADD COLUMN share_count INTEGER DEFAULT 0");
-        if (!colNames.includes('face_match_percent')) sqliteDb.run("ALTER TABLE media ADD COLUMN face_match_percent REAL DEFAULT NULL");
-        if (!colNames.includes('face_match_status')) sqliteDb.run("ALTER TABLE media ADD COLUMN face_match_status TEXT DEFAULT 'pending'");
-        if (!colNames.includes('face_match_checked_at')) sqliteDb.run("ALTER TABLE media ADD COLUMN face_match_checked_at DATETIME DEFAULT NULL");
-        if (!colNames.includes('user_id')) {
-          sqliteDb.run("ALTER TABLE media ADD COLUMN user_id INTEGER DEFAULT NULL", (alterErr) => {
-            if (!alterErr) sqliteDb.run("CREATE INDEX IF NOT EXISTS idx_media_user ON media(user_id)");
-          });
-        }
-        if (!colNames.includes('storage_provider')) sqliteDb.run("ALTER TABLE media ADD COLUMN storage_provider TEXT DEFAULT 'local'");
-        if (!colNames.includes('external_id')) sqliteDb.run("ALTER TABLE media ADD COLUMN external_id TEXT DEFAULT ''");
-        if (!colNames.includes('embedding')) sqliteDb.run("ALTER TABLE media ADD COLUMN embedding TEXT DEFAULT ''");
-        if (!colNames.includes('file_size')) sqliteDb.run("ALTER TABLE media ADD COLUMN file_size INTEGER DEFAULT 0");
-        if (!colNames.includes('backup_url')) sqliteDb.run("ALTER TABLE media ADD COLUMN backup_url TEXT DEFAULT ''");
-        if (!colNames.includes('streamtape_id')) sqliteDb.run("ALTER TABLE media ADD COLUMN streamtape_id TEXT DEFAULT ''");
-        if (!colNames.includes('catbox_id')) sqliteDb.run("ALTER TABLE media ADD COLUMN catbox_id TEXT DEFAULT ''");
-        if (!colNames.includes('streamtape_url')) sqliteDb.run("ALTER TABLE media ADD COLUMN streamtape_url TEXT DEFAULT ''");
-        if (!colNames.includes('local_path')) sqliteDb.run("ALTER TABLE media ADD COLUMN local_path TEXT DEFAULT ''");
-        if (!colNames.includes('streamtape_status')) sqliteDb.run("ALTER TABLE media ADD COLUMN streamtape_status TEXT DEFAULT ''");
-        if (!colNames.includes('catbox_status')) sqliteDb.run("ALTER TABLE media ADD COLUMN catbox_status TEXT DEFAULT ''");
-      }
-    });
+    await ensureSqliteColumns('media', [
+      ['status', "TEXT DEFAULT 'active'"],
+      ['view_count', 'INTEGER DEFAULT 0'],
+      ['share_count', 'INTEGER DEFAULT 0'],
+      ['face_match_percent', 'REAL DEFAULT NULL'],
+      ['face_match_status', "TEXT DEFAULT 'pending'"],
+      ['face_match_checked_at', 'DATETIME DEFAULT NULL'],
+      ['user_id', 'INTEGER DEFAULT NULL'],
+      ['storage_provider', "TEXT DEFAULT 'local'"],
+      ['external_id', "TEXT DEFAULT ''"],
+      ['embedding', "TEXT DEFAULT ''"],
+      ['file_size', 'INTEGER DEFAULT 0'],
+      ['backup_url', "TEXT DEFAULT ''"],
+      ['streamtape_id', "TEXT DEFAULT ''"],
+      ['catbox_id', "TEXT DEFAULT ''"],
+      ['streamtape_url', "TEXT DEFAULT ''"],
+      ['local_path', "TEXT DEFAULT ''"],
+      ['streamtape_status', "TEXT DEFAULT ''"],
+      ['catbox_status', "TEXT DEFAULT ''"]
+    ]);
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_media_user ON media(user_id)');
 
-    // Safe column migrations for ai_settings
-    sqliteDb.all('PRAGMA table_info(ai_settings)', (err, cols) => {
-      if (cols) {
-        const colNames = cols.map(c => c.name);
-        if (!colNames.includes('imglink_api_key')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN imglink_api_key TEXT DEFAULT ''");
-        if (!colNames.includes('catbox_userhash')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN catbox_userhash TEXT DEFAULT ''");
-        if (!colNames.includes('streamtape_login')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN streamtape_login TEXT DEFAULT ''");
-        if (!colNames.includes('streamtape_key')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN streamtape_key TEXT DEFAULT ''");
-        if (!colNames.includes('storage_provider')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN storage_provider TEXT DEFAULT 'cloud'");
-        if (!colNames.includes('supabase_connection_string')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN supabase_connection_string TEXT DEFAULT ''");
-        if (!colNames.includes('database_provider')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN database_provider TEXT DEFAULT 'sqlite'");
-        if (!colNames.includes('scheduler_pair_enabled')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN scheduler_pair_enabled INTEGER DEFAULT 0");
-        if (!colNames.includes('scheduler_pair_password_hash')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN scheduler_pair_password_hash TEXT DEFAULT ''");
-        if (!colNames.includes('scheduler_last_connected_at')) sqliteDb.run("ALTER TABLE ai_settings ADD COLUMN scheduler_last_connected_at DATETIME DEFAULT NULL");
-        sqliteDb.run("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
-        sqliteDb.run(
-          `UPDATE ai_settings SET
-            streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN ? ELSE streamtape_login END,
-            streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN ? ELSE streamtape_key END,
-            imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN ? ELSE imglink_api_key END,
-            catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN ? ELSE catbox_userhash END
-          WHERE id = 1`,
-          [
-            config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
-            config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
-            config.IMGLINK_API_KEY || '',
-            config.CATBOX_USERHASH || ''
-          ]
-        );
-      }
-    });
+    await ensureSqliteColumns('ai_settings', [
+      ['imglink_api_key', "TEXT DEFAULT ''"],
+      ['catbox_userhash', "TEXT DEFAULT ''"],
+      ['streamtape_login', "TEXT DEFAULT ''"],
+      ['streamtape_key', "TEXT DEFAULT ''"],
+      ['storage_provider', "TEXT DEFAULT 'cloud'"],
+      ['supabase_connection_string', "TEXT DEFAULT ''"],
+      ['database_provider', "TEXT DEFAULT 'sqlite'"],
+      ['scheduler_pair_enabled', 'INTEGER DEFAULT 0'],
+      ['scheduler_pair_password_hash', "TEXT DEFAULT ''"],
+      ['scheduler_last_connected_at', 'DATETIME DEFAULT NULL']
+    ]);
 
-    // Safe column migrations for ui_settings
-    sqliteDb.all('PRAGMA table_info(ui_settings)', (err, cols) => {
-      if (cols) {
-        const colNames = cols.map(c => c.name);
-        if (!colNames.includes('app_name')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN app_name TEXT DEFAULT 'MediaShare'");
-        if (!colNames.includes('app_icon_url')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN app_icon_url TEXT DEFAULT ''");
-        if (!colNames.includes('grid_layout')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN grid_layout TEXT DEFAULT '4x5'");
-        if (!colNames.includes('grid_columns')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN grid_columns INTEGER DEFAULT 4");
-        if (!colNames.includes('profiles_per_page')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN profiles_per_page INTEGER DEFAULT 20");
-        if (!colNames.includes('enable_pagination')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN enable_pagination INTEGER DEFAULT 1");
-        if (!colNames.includes('card_aspect_ratio')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN card_aspect_ratio TEXT DEFAULT 'portrait'");
-        if (!colNames.includes('show_trending_banner')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN show_trending_banner INTEGER DEFAULT 1");
-        if (!colNames.includes('accent_color')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN accent_color TEXT DEFAULT '#e1306c'");
-        if (!colNames.includes('footer_text')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN footer_text TEXT DEFAULT '© 2026 MediaShare'");
-        if (!colNames.includes('redirect_links')) sqliteDb.run("ALTER TABLE ui_settings ADD COLUMN redirect_links TEXT DEFAULT '[]'");
-      }
-    });
+    await sqliteRun("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
+    await sqliteRun(
+      `UPDATE ai_settings SET
+        streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN ? ELSE streamtape_login END,
+        streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN ? ELSE streamtape_key END,
+        imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN ? ELSE imglink_api_key END,
+        catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN ? ELSE catbox_userhash END
+      WHERE id = 1`,
+      [
+        config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
+        config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
+        config.IMGLINK_API_KEY || '',
+        config.CATBOX_USERHASH || ''
+      ]
+    );
+
+    await ensureSqliteColumns('ui_settings', [
+      ['app_name', "TEXT DEFAULT 'MediaShare'"],
+      ['app_icon_url', "TEXT DEFAULT ''"],
+      ['grid_layout', "TEXT DEFAULT '4x5'"],
+      ['grid_columns', 'INTEGER DEFAULT 4'],
+      ['profiles_per_page', 'INTEGER DEFAULT 20'],
+      ['enable_pagination', 'INTEGER DEFAULT 1'],
+      ['card_aspect_ratio', "TEXT DEFAULT 'portrait'"],
+      ['show_trending_banner', 'INTEGER DEFAULT 1'],
+      ['accent_color', "TEXT DEFAULT '#e1306c'"],
+      ['footer_text', "TEXT DEFAULT '© 2026 MediaShare'"],
+      ['redirect_links', "TEXT DEFAULT '[]'"]
+    ]);
 
     // Safe migration for likes table
-    sqliteDb.all('PRAGMA table_info(likes)', (err, cols) => {
-      if (cols) {
-        const userIdCol = cols.find(c => c.name === 'user_id');
-        const sessionCol = cols.find(c => c.name === 'session_id');
-        if ((userIdCol && userIdCol.notnull === 1) || !sessionCol) {
-          sqliteDb.serialize(() => {
-            sqliteDb.run('CREATE TABLE IF NOT EXISTS likes_migrated (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, session_id TEXT, media_id INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE, FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE)');
-            sqliteDb.run('INSERT OR IGNORE INTO likes_migrated (id, user_id, media_id, created_at) SELECT id, user_id, media_id, created_at FROM likes');
-            sqliteDb.run('DROP TABLE IF EXISTS likes');
-            sqliteDb.run('ALTER TABLE likes_migrated RENAME TO likes');
-            sqliteDb.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_likes_user_media ON likes(user_id, media_id) WHERE user_id IS NOT NULL');
-            sqliteDb.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_likes_session_media ON likes(session_id, media_id) WHERE session_id IS NOT NULL');
-            sqliteDb.run('CREATE INDEX IF NOT EXISTS idx_likes_media ON likes(media_id)');
-          });
-        }
-      }
-    });
+    const likesCols = await sqliteAll('PRAGMA table_info(likes)');
+    const likesUserIdCol = likesCols.find(c => c.name === 'user_id');
+    const likesSessionCol = likesCols.find(c => c.name === 'session_id');
+    if ((likesUserIdCol && likesUserIdCol.notnull === 1) || !likesSessionCol) {
+      await sqliteRun('CREATE TABLE IF NOT EXISTS likes_migrated (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, session_id TEXT, media_id INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE, FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE)');
+      await sqliteRun('INSERT OR IGNORE INTO likes_migrated (id, user_id, media_id, created_at) SELECT id, user_id, media_id, created_at FROM likes');
+      await sqliteRun('DROP TABLE IF EXISTS likes');
+      await sqliteRun('ALTER TABLE likes_migrated RENAME TO likes');
+      await sqliteRun('CREATE UNIQUE INDEX IF NOT EXISTS idx_likes_user_media ON likes(user_id, media_id) WHERE user_id IS NOT NULL');
+      await sqliteRun('CREATE UNIQUE INDEX IF NOT EXISTS idx_likes_session_media ON likes(session_id, media_id) WHERE session_id IS NOT NULL');
+      await sqliteRun('CREATE INDEX IF NOT EXISTS idx_likes_media ON likes(media_id)');
+    }
 
     // Safe migration for comments table
-    sqliteDb.all('PRAGMA table_info(comments)', (err, cols) => {
-      if (cols) {
-        const userIdCol = cols.find(c => c.name === 'user_id');
-        const guestNameCol = cols.find(c => c.name === 'guest_name');
-        if ((userIdCol && userIdCol.notnull === 1) || !guestNameCol) {
-          sqliteDb.serialize(() => {
-            sqliteDb.run("CREATE TABLE IF NOT EXISTS comments_migrated (id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER NOT NULL, user_id INTEGER, guest_name TEXT DEFAULT 'Viewer', content TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL)");
-            sqliteDb.run('INSERT OR IGNORE INTO comments_migrated (id, media_id, user_id, content, created_at) SELECT id, media_id, user_id, content, created_at FROM comments');
-            sqliteDb.run('DROP TABLE IF EXISTS comments');
-            sqliteDb.run('ALTER TABLE comments_migrated RENAME TO comments');
-            sqliteDb.run('CREATE INDEX IF NOT EXISTS idx_comments_media ON comments(media_id)');
-          });
-        }
-      }
-    });
+    const commentCols = await sqliteAll('PRAGMA table_info(comments)');
+    const commentUserIdCol = commentCols.find(c => c.name === 'user_id');
+    const commentGuestNameCol = commentCols.find(c => c.name === 'guest_name');
+    if ((commentUserIdCol && commentUserIdCol.notnull === 1) || !commentGuestNameCol) {
+      await sqliteRun("CREATE TABLE IF NOT EXISTS comments_migrated (id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER NOT NULL, user_id INTEGER, guest_name TEXT DEFAULT 'Viewer', content TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL)");
+      await sqliteRun('INSERT OR IGNORE INTO comments_migrated (id, media_id, user_id, content, created_at) SELECT id, media_id, user_id, content, created_at FROM comments');
+      await sqliteRun('DROP TABLE IF EXISTS comments');
+      await sqliteRun('ALTER TABLE comments_migrated RENAME TO comments');
+      await sqliteRun('CREATE INDEX IF NOT EXISTS idx_comments_media ON comments(media_id)');
+    }
 
-    // Safe column migrations for traffic_logs
-    sqliteDb.all('PRAGMA table_info(traffic_logs)', (err, cols) => {
-      if (cols) {
-        const colNames = cols.map(c => c.name);
-        if (!colNames.includes('referrer')) sqliteDb.run("ALTER TABLE traffic_logs ADD COLUMN referrer TEXT DEFAULT ''");
-        if (!colNames.includes('referrer_domain')) sqliteDb.run("ALTER TABLE traffic_logs ADD COLUMN referrer_domain TEXT DEFAULT ''");
-      }
-    });
+    await ensureSqliteColumns('traffic_logs', [
+      ['referrer', "TEXT DEFAULT ''"],
+      ['referrer_domain', "TEXT DEFAULT ''"]
+    ]);
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_traffic_referrer_domain ON traffic_logs(referrer_domain)');
 
     // Ensure default admin user is seeded on SQLite
     const bcrypt = require('bcryptjs');
     const targetUser = config.ADMIN_DEFAULT_USER || 'admin';
     const explicitEnvPassword = process.env.ADMIN_DEFAULT_PASSWORD || process.env.ADMIN_PASSWORD;
     const targetPass = explicitEnvPassword || config.ADMIN_DEFAULT_PASSWORD || 'admin123';
-    sqliteDb.get('SELECT id, username, password_hash FROM admins WHERE LOWER(username) = LOWER(?)', [targetUser], async (err, row) => {
-      if (!row) {
-        sqliteDb.get('SELECT id, username, password_hash FROM admins LIMIT 1', async (err2, anyAdmin) => {
-          if (!anyAdmin) {
-            const defaultHash = await bcrypt.hash(targetPass, 10);
-            sqliteDb.run('INSERT INTO admins (username, password_hash) VALUES (?, ?)', [targetUser, defaultHash], (err3) => {
-              if (!err3) console.log(`[SQLite Migrations] Seeded default admin "${targetUser}" into SQLite`);
-            });
-          } else if (explicitEnvPassword) {
-            const isMatch = await bcrypt.compare(explicitEnvPassword, anyAdmin.password_hash);
-            if (!isMatch) {
-              const newHash = await bcrypt.hash(explicitEnvPassword, 10);
-              sqliteDb.run('UPDATE admins SET password_hash = ?, username = ? WHERE id = ?', [newHash, targetUser, anyAdmin.id]);
-              console.log(`[SQLite Migrations] Synchronized admin "${targetUser}" credentials from environment variable in SQLite`);
-            }
-          }
-        });
+    const row = await sqliteGet('SELECT id, username, password_hash FROM admins WHERE LOWER(username) = LOWER(?)', [targetUser]);
+    if (!row) {
+      const anyAdmin = await sqliteGet('SELECT id, username, password_hash FROM admins LIMIT 1');
+      if (!anyAdmin) {
+        const defaultHash = await bcrypt.hash(targetPass, 10);
+        await sqliteRun('INSERT INTO admins (username, password_hash) VALUES (?, ?)', [targetUser, defaultHash]);
+        console.log(`[SQLite Migrations] Seeded default admin "${targetUser}" into SQLite`);
       } else if (explicitEnvPassword) {
-        const isMatch = await bcrypt.compare(explicitEnvPassword, row.password_hash);
+        const isMatch = await bcrypt.compare(explicitEnvPassword, anyAdmin.password_hash);
         if (!isMatch) {
           const newHash = await bcrypt.hash(explicitEnvPassword, 10);
-          sqliteDb.run('UPDATE admins SET password_hash = ? WHERE id = ?', [newHash, row.id]);
-          console.log(`[SQLite Migrations] Synchronized admin "${targetUser}" password from environment variable in SQLite`);
+          await sqliteRun('UPDATE admins SET password_hash = ?, username = ? WHERE id = ?', [newHash, targetUser, anyAdmin.id]);
+          console.log(`[SQLite Migrations] Synchronized admin "${targetUser}" credentials from environment variable in SQLite`);
         }
       }
-    });
+    } else if (explicitEnvPassword) {
+      const isMatch = await bcrypt.compare(explicitEnvPassword, row.password_hash);
+      if (!isMatch) {
+        const newHash = await bcrypt.hash(explicitEnvPassword, 10);
+        await sqliteRun('UPDATE admins SET password_hash = ? WHERE id = ?', [newHash, row.id]);
+        console.log(`[SQLite Migrations] Synchronized admin "${targetUser}" password from environment variable in SQLite`);
+      }
+    }
+
+    console.log('Database migrations complete');
 
     // Check environment variable or settings for Supabase auto-connection on boot
     const envConn = config.SUPABASE_DATABASE_URL || config.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL;
     if (envConn && envConn.trim().length > 0) {
-      initSupabase(envConn)
-        .then(() => bootInitResolve(activeEngine))
-        .catch(err => {
-          console.warn('[Supabase Boot Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
-          bootInitResolve(activeEngine);
-        });
+      try {
+        await initSupabase(envConn);
+      } catch (err) {
+        console.warn('[Supabase Boot Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
+      }
     } else {
-      sqliteDb.get('SELECT supabase_connection_string, database_provider FROM ai_settings WHERE id = 1', (err, row) => {
-        if (row && row.database_provider === 'supabase' && row.supabase_connection_string) {
-          initSupabase(row.supabase_connection_string)
-            .then(() => bootInitResolve(activeEngine))
-            .catch(err => {
-              console.warn('[Supabase Stored Config Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
-              bootInitResolve(activeEngine);
-            });
-        } else {
-          bootInitResolve(activeEngine);
+      const storedCfg = await sqliteGet('SELECT supabase_connection_string, database_provider FROM ai_settings WHERE id = 1');
+      if (storedCfg && storedCfg.database_provider === 'supabase' && storedCfg.supabase_connection_string) {
+        try {
+          await initSupabase(storedCfg.supabase_connection_string);
+        } catch (err) {
+          console.warn('[Supabase Stored Config Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
         }
-      });
+      }
     }
-  });
-
-  console.log('Database migrations complete');
+  } catch (err) {
+    console.error('Migration error:', err);
+  } finally {
+    bootInitResolve(activeEngine);
+  }
 }
 
 async function waitForBoot() {

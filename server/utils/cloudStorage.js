@@ -242,14 +242,118 @@ function uploadBufferToCatbox(buffer, filename = 'video.mp4', userhash = '', mim
 }
 
 /**
- * Upload a video to Catbox.moe with 3-attempt automatic retry (Authenticated userhash required)
+ * Verify that an uploaded Catbox URL actually has non-zero content matching expected size.
+ * Uses GET with Range: bytes=0-0 (since Catbox HEAD requests return Content-Length: 0 even for valid files).
+ */
+async function verifyCatboxUploadedFile(fileUrl, expectedBytes = null) {
+  if (!fileUrl || !/^https?:\/\//i.test(String(fileUrl))) {
+    const err = new Error('Invalid Catbox URL returned');
+    err.isCorruptFile = true;
+    throw err;
+  }
+
+  let lastErr = null;
+  for (let checkAttempt = 1; checkAttempt <= 2; checkAttempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    try {
+      const resp = await fetch(fileUrl, {
+        method: 'GET',
+        headers: {
+          'Range': 'bytes=0-0',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+        },
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      // HTTP 416 on bytes=0-0 means remote file has 0 bytes
+      if (resp.status === 416) {
+        await resp.body?.cancel?.().catch(() => {});
+        const cr = resp.headers?.get?.('content-range') || '';
+        const err = new Error(`Catbox stored 0-byte empty file (HTTP 416 ${cr})`);
+        err.isCorruptFile = true;
+        throw err;
+      }
+
+      if (resp.status === 404 && checkAttempt === 1) {
+        await resp.body?.cancel?.().catch(() => {});
+        await new Promise(r => setTimeout(r, 500));
+        continue;
+      }
+
+      if (!resp.ok && resp.status !== 206) {
+        await resp.body?.cancel?.().catch(() => {});
+        const err = new Error(`Catbox verification returned HTTP ${resp.status}`);
+        err.isCorruptFile = true;
+        throw err;
+      }
+
+      let remoteTotalSize = null;
+      const clHeader = resp.headers?.get?.('content-length');
+      const crHeader = resp.headers?.get?.('content-range') || '';
+
+      if (resp.status === 206) {
+        const match = crHeader.match(/bytes\s+\d+-\d+\/(\d+)/i);
+        if (match) {
+          remoteTotalSize = parseInt(match[1], 10);
+        } else if (clHeader !== null && clHeader !== undefined && clHeader !== '') {
+          remoteTotalSize = parseInt(clHeader, 10);
+        }
+        await resp.body?.cancel?.().catch(() => {});
+      } else {
+        if (clHeader !== null && clHeader !== undefined && clHeader !== '') {
+          remoteTotalSize = parseInt(clHeader, 10);
+          await resp.body?.cancel?.().catch(() => {});
+        } else if (resp.body?.getReader) {
+          const reader = resp.body.getReader();
+          const { value } = await reader.read();
+          remoteTotalSize = value ? value.length : 0;
+          await reader.cancel().catch(() => {});
+        }
+      }
+
+      if (remoteTotalSize === null || Number.isNaN(remoteTotalSize) || remoteTotalSize <= 0) {
+        const err = new Error(`Catbox stored 0-byte empty file (${fileUrl})`);
+        err.isCorruptFile = true;
+        throw err;
+      }
+
+      if (expectedBytes && expectedBytes > 0 && resp.status === 206 && remoteTotalSize !== expectedBytes) {
+        const err = new Error(`Catbox file size mismatch: stored ${remoteTotalSize} bytes, expected ${expectedBytes} bytes`);
+        err.isCorruptFile = true;
+        throw err;
+      }
+      if (expectedBytes && expectedBytes > 0 && resp.status === 200 && clHeader && remoteTotalSize !== expectedBytes) {
+        const err = new Error(`Catbox file size mismatch: stored ${remoteTotalSize} bytes, expected ${expectedBytes} bytes`);
+        err.isCorruptFile = true;
+        throw err;
+      }
+
+      return { verified: true, remoteSize: remoteTotalSize };
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (err.isCorruptFile) throw err;
+      lastErr = err;
+      if (checkAttempt === 1) {
+        await new Promise(r => setTimeout(r, 500));
+      }
+    }
+  }
+
+  throw new Error(`Failed to verify Catbox uploaded file: ${lastErr?.message || 'Unknown error'}`);
+}
+
+/**
+ * Upload a video to Catbox.moe with 3-attempt automatic retry (Authenticated userhash required).
+ * Verifies non-zero remote file size after upload and deletes any corrupt/0-byte Catbox stub before retrying.
  * 
  * @param {Buffer} buffer - Video file buffer
  * @param {string} filename - Filename (e.g. video.mp4)
  * @param {string} [customUserhash] - Optional userhash override
  * @param {number} [maxRetries=3] - Number of retries on failure before throwing error
  * @param {string} [mimetype='video/mp4'] - Video MIME type
- * @returns {Promise<{success: boolean, url: string, filename: string}>}
+ * @returns {Promise<{success: boolean, url: string, filename: string, size?: number}>}
  */
 async function uploadVideoToCatbox(buffer, filename = 'video.mp4', customUserhash = null, maxRetries = 3, mimetype = 'video/mp4') {
   const settings = await getStorageSettings();
@@ -261,17 +365,32 @@ async function uploadVideoToCatbox(buffer, filename = 'video.mp4', customUserhas
     throw err;
   }
 
+  const uploadFn = module.exports.uploadBufferToCatbox || uploadBufferToCatbox;
+  const verifyFn = module.exports.verifyCatboxUploadedFile || verifyCatboxUploadedFile;
+  const deleteFn = module.exports.deleteFromCatbox || deleteFromCatbox;
+
   let lastError = null;
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    let uploadedUrl = null;
     try {
-      const resultUrl = await uploadBufferToCatbox(buffer, filename, userhash, mimetype);
+      const resultUrl = await uploadFn(buffer, filename, userhash, mimetype);
+      uploadedUrl = resultUrl;
       const baseFilename = resultUrl.split('/').pop();
+
+      const verifyRes = await verifyFn(resultUrl, buffer.length);
+
       return {
         success: true,
         url: resultUrl,
-        filename: baseFilename
+        filename: baseFilename,
+        size: verifyRes?.remoteSize || buffer.length
       };
     } catch (err) {
+      if (uploadedUrl) {
+        const badFilename = uploadedUrl.split('/').pop();
+        console.warn(`[uploadVideoToCatbox] Verification failed for ${uploadedUrl} (${err.message}); deleting corrupt file from Catbox...`);
+        await deleteFn(badFilename, userhash).catch(() => {});
+      }
       lastError = err;
       console.warn(`[uploadVideoToCatbox] Attempt ${attempt}/${maxRetries + 1} failed: ${err.message}`);
       if (attempt <= maxRetries) {
@@ -344,8 +463,15 @@ async function deleteFromCatbox(filenameOrUrl, customUserhash = null) {
       body: formData
     });
 
-    const text = await response.text();
-    return { success: response.ok, message: text.trim() };
+    const text = (await response.text()).trim();
+    const lower = text.toLowerCase();
+    const ok = response.ok &&
+      !lower.includes("doesn't exist") &&
+      !lower.includes('does not exist') &&
+      !lower.includes('invalid userhash') &&
+      !lower.includes('not signed in') &&
+      !lower.includes('error');
+    return { success: ok, message: text };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -883,14 +1009,15 @@ async function extractAndUploadVideoPoster(buffer, filename, subjectName = '') {
  *   file_size: number
  * }>}
  */
-async function uploadVideoDual(buffer, filename = 'video.mp4', mimetype = 'video/mp4', subjectName = '') {
+async function uploadVideoDual(buffer, filename = 'video.mp4', mimetype = 'video/mp4', subjectName = '', options = {}) {
+  const skipCatbox = Boolean(options && options.skipCatbox);
   // 1. Poster thumbnail upload to ImgLink (with automatic 3-attempt retry)
   const posterFn = module.exports.extractAndUploadVideoPoster || extractAndUploadVideoPoster;
   const posterPromise = posterFn(buffer, filename, subjectName).catch(() => '');
 
   // 2. Concurrently upload to Streamtape (primary) and Catbox (secondary dump), each with 3-attempt retry
   let stError = null;
-  let cbError = null;
+  let cbError = skipCatbox ? 'Skipped (Catbox uploads on 30-minute cooldown hold)' : null;
 
   const streamtapeFn = module.exports.uploadVideoToStreamtape || uploadVideoToStreamtape;
   const catboxFn = module.exports.uploadVideoToCatbox || uploadVideoToCatbox;
@@ -901,11 +1028,13 @@ async function uploadVideoDual(buffer, filename = 'video.mp4', mimetype = 'video
     return null;
   });
 
-  const catboxPromise = catboxFn(buffer, filename, null, 3, mimetype).catch(err => {
-    cbError = err.message;
-    console.warn('[uploadVideoDual] Catbox upload failed after 3 retries:', err.message);
-    return null;
-  });
+  const catboxPromise = skipCatbox
+    ? Promise.resolve(null)
+    : catboxFn(buffer, filename, null, 3, mimetype).catch(err => {
+        cbError = err.message;
+        console.warn('[uploadVideoDual] Catbox upload failed after 3 retries:', err.message);
+        return null;
+      });
 
   const [posterUrl, stResult, cbResult] = await Promise.all([
     posterPromise,
@@ -1135,6 +1264,8 @@ module.exports = {
   getCloudAuthReadiness,
   getStreamtapeSettings,
   uploadImageToImgLink,
+  uploadBufferToCatbox,
+  verifyCatboxUploadedFile,
   uploadVideoToCatbox,
   uploadVideoToStreamtape,
   replicateCatboxToStreamtape,

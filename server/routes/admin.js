@@ -995,6 +995,8 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
     });
   }
 
+  const skipCatbox = req.query.skip_catbox === '1' || req.query.skip_catbox === 'true';
+
   // Handle multipart form data
   const Busboy = require('busboy');
   const path = require('path');
@@ -1096,11 +1098,11 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
           } else {
             // For video: Dual upload to Streamtape (primary) + Catbox (secondary dump) with ImgLink first frame poster
             if (useCloud) {
-              const dualRes = await cloudStorage.uploadVideoDual(buffer, filename, mimeType || 'video/mp4', subject?.name);
+              const dualRes = await cloudStorage.uploadVideoDual(buffer, filename, mimeType || 'video/mp4', subject?.name, { skipCatbox });
               originalUrl = dualRes.original_url;
-              backupUrl = dualRes.backup_url;
+              backupUrl = dualRes.catbox_status === 'ready' ? dualRes.backup_url : '';
               streamtapeId = dualRes.streamtape_id;
-              catboxId = dualRes.catbox_id;
+              catboxId = dualRes.catbox_status === 'ready' ? dualRes.catbox_id : '';
               streamtapeUrl = dualRes.streamtape_url;
               thumbUrl = dualRes.thumb_url;
               storageProvider = dualRes.storage_provider;
@@ -1122,7 +1124,9 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
 
               if (streamtapeStatus === 'ready' && catboxStatus === 'failed') {
                 // Keep Streamtape upload; user can upload local file to Catbox via Retry Catbox dialog
-                warning = `Video uploaded to Streamtape, but Catbox.moe failed after 3 retries (${dualRes.catbox_error || 'Upload error'}). Open Media Preview and click Retry Catbox to upload from your computer.`;
+                warning = skipCatbox
+                  ? `Video uploaded to Streamtape; Catbox.moe skipped (on 30-minute hold). Open Media Preview to upload to Catbox from your computer when ready.`
+                  : `Video uploaded to Streamtape, but Catbox.moe failed (${dualRes.catbox_error || 'Upload error'}). Broken Catbox link discarded — open Media Preview and click Upload to Catbox from PC to retry.`;
                 logSystemError('upload', warning, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/admin/subjects/${id}/media`);
               }
 
@@ -1542,6 +1546,8 @@ router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) 
         results.catbox = { success: true, url: cbRes.url };
       }
     } catch (cbErr) {
+      newCatboxId = '';
+      newBackupUrl = '';
       cbStatus = 'failed';
       results.catbox = { success: false, error: cbErr.message };
       logSystemError('upload', `Catbox retry failed for media #${id}: ${cbErr.message}`, { mediaId: id, filename }, `/api/admin/media/${id}/retry-upload`);
@@ -1563,12 +1569,14 @@ router.post('/media/:id/retry-upload', adminAuth, asyncHandler(async (req, res) 
     } catch (_) {}
   }
 
-  // Resolve original_url
+  // Resolve original_url (never leave a failed/discarded Catbox URL in original_url)
   let originalUrl = media.original_url;
   if (stStatus === 'ready' && newStreamtapeUrl) {
     originalUrl = newStreamtapeUrl;
   } else if (cbStatus === 'ready' && newBackupUrl) {
     originalUrl = newBackupUrl;
+  } else if (originalUrl && originalUrl.includes('catbox') && cbStatus !== 'ready') {
+    originalUrl = '';
   }
 
   // Resolve storage_provider

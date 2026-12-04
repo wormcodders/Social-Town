@@ -1184,9 +1184,9 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
               if (useCloud) {
                 const dualRes = await cloudStorage.uploadVideoDual(buffer, filename, mimeType || 'video/mp4', folderName);
                 originalUrl = dualRes.original_url;
-                backupUrl = dualRes.backup_url;
+                backupUrl = dualRes.catbox_status === 'ready' ? dualRes.backup_url : '';
                 streamtapeId = dualRes.streamtape_id;
-                catboxId = dualRes.catbox_id;
+                catboxId = dualRes.catbox_status === 'ready' ? dualRes.catbox_id : '';
                 streamtapeUrl = dualRes.streamtape_url;
                 thumbUrl = dualRes.thumb_url;
                 storageProvider = dualRes.storage_provider;
@@ -1208,7 +1208,7 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
 
                 if (streamtapeStatus === 'ready' && catboxStatus === 'failed') {
                   // Keep Streamtape upload; report Catbox error (user can upload from computer via Retry Catbox)
-                  warning = `Video uploaded to Streamtape, but Catbox.moe failed after 3 retries (${dualRes.catbox_error || 'Upload error'}).`;
+                  warning = `Video uploaded to Streamtape, but Catbox.moe failed after 3 retries (${dualRes.catbox_error || 'Upload error'}). Broken Catbox link discarded — retry from Media Preview using your computer.`;
                   logSystemError('upload', warning, { filename, streamtapeId, catboxError: dualRes.catbox_error }, `/api/user/my-subjects/${subjectId}/media`);
                 }
 

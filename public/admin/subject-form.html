@@ -2320,8 +2320,10 @@
       setTimeout(() => {
         progress.classList.remove('active');
         progressFill.style.width = '0%';
-        if (completed > 0) {
+        if (completed > 0 && uploadWarnings.length === 0 && uploadErrors.length === 0) {
           showToast(`${completed} file(s) uploaded!`, 'success');
+        } else if (completed > 0 && uploadWarnings.length > 0) {
+          showToast(`${completed} file(s) uploaded with warnings — open Media Preview to retry failed provider from PC.`, 'warning', 8000);
         }
         loadMedia(1, mediaPagination.limit);
         fileInput.value = '';
@@ -2545,12 +2547,12 @@
 
       const isImage = media.type === 'image';
       const filename = media.original_url ? media.original_url.split('/').pop() : `media_${media.id}`;
-      const catboxUrl = media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : '');
+      const catboxUrl = (media.catbox_status === 'failed') ? '' : (media.backup_url || (media.original_url && media.original_url.includes('catbox') ? media.original_url : ''));
       const streamtapeUrl = media.streamtape_url || (media.streamtape_id ? `https://streamta.pe/e/${media.streamtape_id}` : (media.original_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(media.original_url) ? media.original_url : ''));
       const posterUrl = media.thumb_url || '';
 
       const isStreamtapeReady = Boolean(media.streamtape_status === 'ready' || streamtapeUrl);
-      const isCatboxReady = Boolean(media.catbox_status === 'ready' || catboxUrl);
+      const isCatboxReady = Boolean(media.catbox_status === 'ready' || (media.catbox_status !== 'failed' && catboxUrl));
       const hasLocalBackup = Boolean(media.local_path && media.local_path.trim());
       const isVideo = media.type === 'video';
       const isDualFailed = isVideo && !isStreamtapeReady && !isCatboxReady;
