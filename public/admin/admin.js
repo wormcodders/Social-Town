@@ -2521,7 +2521,7 @@ async function loadSubjectFilterOptions() {
   const token = state.user?.token || localStorage.getItem('admin_token');
   if (!token) return;
   try {
-    const response = await api('/api/admin/subjects?limit=1000');
+    const response = await api('/api/admin/subjects?minimal=1');
     const subjectFilter = $('#media-filter-subject');
     if (subjectFilter && response.subjects) {
       const currentValue = subjectFilter.value;
@@ -3377,7 +3377,7 @@ async function showSubjectSelector(mediaIds) {
   // Load subjects for dropdown
   let subjectsHtml = '';
   try {
-    const response = await fetch('/api/admin/subjects?limit=1000', {
+    const response = await fetch('/api/admin/subjects?minimal=1', {
       headers: { 'Authorization': 'Bearer ' + (localStorage.getItem('admin_token') || localStorage.getItem('token') || state.user?.token) }
     });
     const data = await response.json();

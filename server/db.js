@@ -201,74 +201,89 @@ const dbGet = async (sql, params = []) => {
 // Supabase Migrations & Initializer
 // -------------------------------------------------------------
 async function runSupabaseMigrations(pool) {
-  const ddl = `
-    CREATE EXTENSION IF NOT EXISTS vector;
+  const client = typeof pool.connect === 'function' ? await pool.connect() : null;
+  const runQ = (sql, params) => (client ? client.query(sql, params) : pool.query(sql, params));
 
-    -- SQLite datetime() compatibility polyfills for PostgreSQL
-    CREATE OR REPLACE FUNCTION datetime(timestr TEXT, modifier TEXT DEFAULT NULL)
-    RETURNS TIMESTAMP WITH TIME ZONE AS $$
-    DECLARE
-      base_ts TIMESTAMP WITH TIME ZONE;
-    BEGIN
-      IF lower(timestr) = 'now' THEN
-        base_ts := CURRENT_TIMESTAMP;
-      ELSE
-        base_ts := timestr::timestamptz;
-      END IF;
+  try {
+    // Prevent concurrent startup migration locks (e.g. "tuple concurrently updated")
+    try { await runQ('SELECT pg_advisory_lock(8812345)'); } catch (_) {}
 
-      IF modifier IS NULL OR modifier = '' THEN
-        RETURN base_ts;
-      ELSIF lower(modifier) = 'start of day' THEN
-        RETURN date_trunc('day', base_ts);
-      ELSIF lower(modifier) = 'start of month' THEN
-        RETURN date_trunc('month', base_ts);
-      ELSIF lower(modifier) = 'start of year' THEN
-        RETURN date_trunc('year', base_ts);
-      ELSE
-        RETURN base_ts + (modifier)::interval;
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RETURN CURRENT_TIMESTAMP;
-    END;
-    $$ LANGUAGE plpgsql STABLE;
+    const funcRes = await runQ("SELECT COUNT(*) as cnt FROM pg_proc WHERE proname = 'datetime'").catch(() => ({ rows: [{ cnt: 0 }] }));
+    const hasDatetimePolyfills = Number(funcRes.rows?.[0]?.cnt || 0) >= 3;
 
-    CREATE OR REPLACE FUNCTION datetime(ts TIMESTAMP WITH TIME ZONE, modifier TEXT DEFAULT NULL)
-    RETURNS TIMESTAMP WITH TIME ZONE AS $$
-    BEGIN
-      IF modifier IS NULL OR modifier = '' THEN
-        RETURN ts;
-      ELSIF lower(modifier) = 'start of day' THEN
-        RETURN date_trunc('day', ts);
-      ELSIF lower(modifier) = 'start of month' THEN
-        RETURN date_trunc('month', ts);
-      ELSIF lower(modifier) = 'start of year' THEN
-        RETURN date_trunc('year', ts);
-      ELSE
-        RETURN ts + (modifier)::interval;
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RETURN ts;
-    END;
-    $$ LANGUAGE plpgsql STABLE;
+    if (!hasDatetimePolyfills) {
+      await runQ(`
+        CREATE EXTENSION IF NOT EXISTS vector;
 
-    CREATE OR REPLACE FUNCTION datetime(ts TIMESTAMP WITHOUT TIME ZONE, modifier TEXT DEFAULT NULL)
-    RETURNS TIMESTAMP WITH TIME ZONE AS $$
-    BEGIN
-      IF modifier IS NULL OR modifier = '' THEN
-        RETURN ts::timestamptz;
-      ELSIF lower(modifier) = 'start of day' THEN
-        RETURN date_trunc('day', ts::timestamptz);
-      ELSIF lower(modifier) = 'start of month' THEN
-        RETURN date_trunc('month', ts::timestamptz);
-      ELSIF lower(modifier) = 'start of year' THEN
-        RETURN date_trunc('year', ts::timestamptz);
-      ELSE
-        RETURN ts::timestamptz + (modifier)::interval;
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RETURN CURRENT_TIMESTAMP;
-    END;
-    $$ LANGUAGE plpgsql STABLE;
+        -- SQLite datetime() compatibility polyfills for PostgreSQL
+        CREATE OR REPLACE FUNCTION datetime(timestr TEXT, modifier TEXT DEFAULT NULL)
+        RETURNS TIMESTAMP WITH TIME ZONE AS $$
+        DECLARE
+          base_ts TIMESTAMP WITH TIME ZONE;
+        BEGIN
+          IF lower(timestr) = 'now' THEN
+            base_ts := CURRENT_TIMESTAMP;
+          ELSE
+            base_ts := timestr::timestamptz;
+          END IF;
+
+          IF modifier IS NULL OR modifier = '' THEN
+            RETURN base_ts;
+          ELSIF lower(modifier) = 'start of day' THEN
+            RETURN date_trunc('day', base_ts);
+          ELSIF lower(modifier) = 'start of month' THEN
+            RETURN date_trunc('month', base_ts);
+          ELSIF lower(modifier) = 'start of year' THEN
+            RETURN date_trunc('year', base_ts);
+          ELSE
+            RETURN base_ts + (modifier)::interval;
+          END IF;
+        EXCEPTION WHEN OTHERS THEN
+          RETURN CURRENT_TIMESTAMP;
+        END;
+        $$ LANGUAGE plpgsql STABLE;
+
+        CREATE OR REPLACE FUNCTION datetime(ts TIMESTAMP WITH TIME ZONE, modifier TEXT DEFAULT NULL)
+        RETURNS TIMESTAMP WITH TIME ZONE AS $$
+        BEGIN
+          IF modifier IS NULL OR modifier = '' THEN
+            RETURN ts;
+          ELSIF lower(modifier) = 'start of day' THEN
+            RETURN date_trunc('day', ts);
+          ELSIF lower(modifier) = 'start of month' THEN
+            RETURN date_trunc('month', ts);
+          ELSIF lower(modifier) = 'start of year' THEN
+            RETURN date_trunc('year', ts);
+          ELSE
+            RETURN ts + (modifier)::interval;
+          END IF;
+        EXCEPTION WHEN OTHERS THEN
+          RETURN ts;
+        END;
+        $$ LANGUAGE plpgsql STABLE;
+
+        CREATE OR REPLACE FUNCTION datetime(ts TIMESTAMP WITHOUT TIME ZONE, modifier TEXT DEFAULT NULL)
+        RETURNS TIMESTAMP WITH TIME ZONE AS $$
+        BEGIN
+          IF modifier IS NULL OR modifier = '' THEN
+            RETURN ts::timestamptz;
+          ELSIF lower(modifier) = 'start of day' THEN
+            RETURN date_trunc('day', ts::timestamptz);
+          ELSIF lower(modifier) = 'start of month' THEN
+            RETURN date_trunc('month', ts::timestamptz);
+          ELSIF lower(modifier) = 'start of year' THEN
+            RETURN date_trunc('year', ts::timestamptz);
+          ELSE
+            RETURN ts::timestamptz + (modifier)::interval;
+          END IF;
+        EXCEPTION WHEN OTHERS THEN
+          RETURN CURRENT_TIMESTAMP;
+        END;
+        $$ LANGUAGE plpgsql STABLE;
+      `);
+    }
+
+    const ddl = `
 
     CREATE TABLE IF NOT EXISTS admins (
       id SERIAL PRIMARY KEY,
@@ -514,182 +529,201 @@ async function runSupabaseMigrations(pool) {
     CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);
 
     CREATE INDEX IF NOT EXISTS idx_media_subject ON media(subject_id);
+    CREATE INDEX IF NOT EXISTS idx_media_subject_created ON media(subject_id, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_media_user ON media(user_id);
     CREATE INDEX IF NOT EXISTS idx_media_sort ON media(subject_id, sort_order);
+    CREATE INDEX IF NOT EXISTS idx_subjects_active_created ON subjects(is_active, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id);
+    CREATE INDEX IF NOT EXISTS idx_subjects_country ON subjects(country);
     CREATE INDEX IF NOT EXISTS idx_likes_media ON likes(media_id);
     CREATE INDEX IF NOT EXISTS idx_likes_user ON likes(user_id);
+    CREATE INDEX IF NOT EXISTS idx_likes_created ON likes(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_likes_media_created ON likes(media_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_comments_media ON comments(media_id);
+    CREATE INDEX IF NOT EXISTS idx_comments_media_created ON comments(media_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_follows_follower ON follows(follower_id);
     CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(following_id);
     CREATE INDEX IF NOT EXISTS idx_subject_follows_user ON subject_follows(user_id);
     CREATE INDEX IF NOT EXISTS idx_subject_follows_subject ON subject_follows(subject_id);
     CREATE INDEX IF NOT EXISTS idx_face_matches_subject ON face_matches(subject_id);
     CREATE INDEX IF NOT EXISTS idx_face_matches_matched ON face_matches(matched_subject_id);
+    CREATE INDEX IF NOT EXISTS idx_traffic_referrer_domain ON traffic_logs(referrer_domain);
   `;
 
-  await pool.query(ddl);
+    await runQ(ddl);
 
-  // Attempt to add embedding column with vector type if vector extension is active
-  try {
-    await pool.query('ALTER TABLE subjects ADD COLUMN IF NOT EXISTS embedding vector(512)');
-    await pool.query('ALTER TABLE media ADD COLUMN IF NOT EXISTS embedding vector(512)');
-    await pool.query('CREATE INDEX IF NOT EXISTS idx_subjects_embedding ON subjects USING hnsw (embedding vector_cosine_ops)');
-    await pool.query('CREATE INDEX IF NOT EXISTS idx_media_embedding ON media USING hnsw (embedding vector_cosine_ops)');
-  } catch (vecErr) {
-    console.warn('[Supabase Vector Extension Warning]:', vecErr.message);
-  }
-
-  // Safe column additions for existing Supabase databases
-  const safeAlterQueries = [
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
-    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
-    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS uniqueness_score REAL DEFAULT 100.0",
-    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS view_count INTEGER DEFAULT 0",
-    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT ''",
-    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS imglink_folder_name TEXT DEFAULT ''",
-    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS imglink_album_id VARCHAR(255) DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS storage_provider VARCHAR(50) DEFAULT 'cloud'",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS file_size BIGINT DEFAULT 0",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS backup_url TEXT DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS streamtape_id VARCHAR(255) DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS catbox_id VARCHAR(255) DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS streamtape_url TEXT DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS local_path TEXT DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS streamtape_status VARCHAR(50) DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS catbox_status VARCHAR(50) DEFAULT ''",
-    "ALTER TABLE media ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT ''",
-    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS imglink_api_keys TEXT DEFAULT '[]'",
-    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS streamtape_login TEXT DEFAULT ''",
-    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS streamtape_key TEXT DEFAULT ''",
-    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS scheduler_pair_enabled INTEGER DEFAULT 0",
-    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS scheduler_pair_password_hash TEXT DEFAULT ''",
-    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS scheduler_last_connected_at TIMESTAMP WITH TIME ZONE DEFAULT NULL",
-    "ALTER TABLE traffic_logs ADD COLUMN IF NOT EXISTS referrer TEXT DEFAULT ''",
-    "ALTER TABLE traffic_logs ADD COLUMN IF NOT EXISTS referrer_domain VARCHAR(150) DEFAULT ''",
-    "CREATE INDEX IF NOT EXISTS idx_traffic_referrer_domain ON traffic_logs(referrer_domain)",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS app_name VARCHAR(100) DEFAULT 'MediaShare'",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS app_icon_url TEXT DEFAULT ''",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS grid_layout VARCHAR(20) DEFAULT '4x5'",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS grid_columns INTEGER DEFAULT 4",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS profiles_per_page INTEGER DEFAULT 20",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS enable_pagination INTEGER DEFAULT 1",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS card_aspect_ratio VARCHAR(20) DEFAULT 'portrait'",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS show_trending_banner INTEGER DEFAULT 1",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS accent_color VARCHAR(30) DEFAULT '#e1306c'",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS footer_text TEXT DEFAULT '© 2026 MediaShare'",
-    "ALTER TABLE ui_settings ADD COLUMN IF NOT EXISTS redirect_links TEXT DEFAULT '[]'"
-  ];
-
-  for (const q of safeAlterQueries) {
+    // Attempt to add embedding column with vector type if vector extension is active
     try {
-      await pool.query(q);
+      await runQ(`
+        ALTER TABLE subjects ADD COLUMN IF NOT EXISTS embedding vector(512);
+        ALTER TABLE media ADD COLUMN IF NOT EXISTS embedding vector(512);
+        CREATE INDEX IF NOT EXISTS idx_subjects_embedding ON subjects USING hnsw (embedding vector_cosine_ops);
+        CREATE INDEX IF NOT EXISTS idx_media_embedding ON media USING hnsw (embedding vector_cosine_ops);
+      `);
+    } catch (vecErr) {
+      console.warn('[Supabase Vector Extension Warning]:', vecErr.message);
+    }
+
+    // Batched safe column additions (1 query per table instead of ~40 round-trips)
+    const batchedAlters = [
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
+      `ALTER TABLE subjects
+        ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active',
+        ADD COLUMN IF NOT EXISTS uniqueness_score REAL DEFAULT 100.0,
+        ADD COLUMN IF NOT EXISTS view_count INTEGER DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS imglink_folder_name TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS imglink_album_id VARCHAR(255) DEFAULT ''`,
+      `ALTER TABLE media
+        ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active',
+        ADD COLUMN IF NOT EXISTS storage_provider VARCHAR(50) DEFAULT 'cloud',
+        ADD COLUMN IF NOT EXISTS file_size BIGINT DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS backup_url TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS streamtape_id VARCHAR(255) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS catbox_id VARCHAR(255) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS streamtape_url TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS local_path TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS streamtape_status VARCHAR(50) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS catbox_status VARCHAR(50) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT ''`,
+      `ALTER TABLE ai_settings
+        ADD COLUMN IF NOT EXISTS imglink_api_keys TEXT DEFAULT '[]',
+        ADD COLUMN IF NOT EXISTS streamtape_login TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS streamtape_key TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS scheduler_pair_enabled INTEGER DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS scheduler_pair_password_hash TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS scheduler_last_connected_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`,
+      `ALTER TABLE traffic_logs
+        ADD COLUMN IF NOT EXISTS referrer TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS referrer_domain VARCHAR(150) DEFAULT ''`,
+      `ALTER TABLE ui_settings
+        ADD COLUMN IF NOT EXISTS app_name VARCHAR(100) DEFAULT 'MediaShare',
+        ADD COLUMN IF NOT EXISTS app_icon_url TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS grid_layout VARCHAR(20) DEFAULT '4x5',
+        ADD COLUMN IF NOT EXISTS grid_columns INTEGER DEFAULT 4,
+        ADD COLUMN IF NOT EXISTS profiles_per_page INTEGER DEFAULT 20,
+        ADD COLUMN IF NOT EXISTS enable_pagination INTEGER DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS card_aspect_ratio VARCHAR(20) DEFAULT 'portrait',
+        ADD COLUMN IF NOT EXISTS show_trending_banner INTEGER DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS accent_color VARCHAR(30) DEFAULT '#e1306c',
+        ADD COLUMN IF NOT EXISTS footer_text TEXT DEFAULT '© 2026 MediaShare',
+        ADD COLUMN IF NOT EXISTS redirect_links TEXT DEFAULT '[]'`
+    ];
+
+    for (const q of batchedAlters) {
+      try {
+        await runQ(q);
+      } catch (_) {}
+    }
+
+    try {
+      // Ensure face_api_endpoint defaults to live Hugging Face Gradio Space
+      await runQ("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
     } catch (_) {}
-  }
 
-  try {
-    // Ensure face_api_endpoint defaults to live Hugging Face Gradio Space
-    await pool.query("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
-  } catch (_) {}
+    // Sync environment settings to Supabase ai_settings if empty
+    try {
+      await runQ(
+        `UPDATE ai_settings SET
+          database_provider = 'supabase',
+          supabase_connection_string = CASE WHEN supabase_connection_string = '' OR supabase_connection_string IS NULL THEN $1 ELSE supabase_connection_string END,
+          imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN $2 ELSE imglink_api_key END,
+          catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN $3 ELSE catbox_userhash END,
+          streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN $4 ELSE streamtape_login END,
+          streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN $5 ELSE streamtape_key END,
+          storage_provider = CASE WHEN storage_provider = '' OR storage_provider IS NULL THEN 'cloud' ELSE storage_provider END
+        WHERE id = 1`,
+        [
+          config.SUPABASE_DATABASE_URL || config.DATABASE_URL || '',
+          config.IMGLINK_API_KEY || '',
+          config.CATBOX_USERHASH || '',
+          config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
+          config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || ''
+        ]
+      );
+    } catch (syncErr) {
+      console.warn('[Supabase ai_settings sync notice]:', syncErr.message);
+    }
 
-  // Sync environment settings to Supabase ai_settings if empty
-  try {
-    await pool.query(
-      `UPDATE ai_settings SET
-        database_provider = 'supabase',
-        supabase_connection_string = CASE WHEN supabase_connection_string = '' OR supabase_connection_string IS NULL THEN $1 ELSE supabase_connection_string END,
-        imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN $2 ELSE imglink_api_key END,
-        catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN $3 ELSE catbox_userhash END,
-        streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN $4 ELSE streamtape_login END,
-        streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN $5 ELSE streamtape_key END,
-        storage_provider = CASE WHEN storage_provider = '' OR storage_provider IS NULL THEN 'cloud' ELSE storage_provider END
-      WHERE id = 1`,
-      [
-        config.SUPABASE_DATABASE_URL || config.DATABASE_URL || '',
-        config.IMGLINK_API_KEY || '',
-        config.CATBOX_USERHASH || '',
-        config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
-        config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || ''
-      ]
-    );
-  } catch (syncErr) {
-    console.warn('[Supabase ai_settings sync notice]:', syncErr.message);
-  }
-
-  // Backfill imglink_api_keys & pin legacy subjects to primary ImgLink account
-  try {
-    const aiRowRes = await pool.query('SELECT imglink_api_key, imglink_api_keys FROM ai_settings WHERE id = 1');
-    const aiRow = aiRowRes.rows[0];
-    if (aiRow) {
-      let parsedAccounts = normalizeImgLinkAccounts(aiRow.imglink_api_keys, '');
-      if (parsedAccounts.length === 0) {
-        const legacyKey = (aiRow.imglink_api_key || config.IMGLINK_API_KEY || '').trim();
-        parsedAccounts = normalizeImgLinkAccounts(config.IMGLINK_API_KEYS || '', legacyKey);
+    // Backfill imglink_api_keys & pin legacy subjects to primary ImgLink account
+    try {
+      const aiRowRes = await runQ('SELECT imglink_api_key, imglink_api_keys FROM ai_settings WHERE id = 1');
+      const aiRow = aiRowRes.rows[0];
+      if (aiRow) {
+        let parsedAccounts = normalizeImgLinkAccounts(aiRow.imglink_api_keys, '');
+        if (parsedAccounts.length === 0) {
+          const legacyKey = (aiRow.imglink_api_key || config.IMGLINK_API_KEY || '').trim();
+          parsedAccounts = normalizeImgLinkAccounts(config.IMGLINK_API_KEYS || '', legacyKey);
+          if (parsedAccounts.length > 0) {
+            const primaryKey = getPrimaryImgLinkApiKey(parsedAccounts) || legacyKey;
+            await runQ(
+              'UPDATE ai_settings SET imglink_api_keys = $1, imglink_api_key = $2 WHERE id = 1',
+              [JSON.stringify(parsedAccounts), primaryKey]
+            );
+          }
+        }
         if (parsedAccounts.length > 0) {
-          const primaryKey = getPrimaryImgLinkApiKey(parsedAccounts) || legacyKey;
-          await pool.query(
-            'UPDATE ai_settings SET imglink_api_keys = $1, imglink_api_key = $2 WHERE id = 1',
-            [JSON.stringify(parsedAccounts), primaryKey]
+          const defaultAcctId = parsedAccounts[0].id || PRIMARY_IMGLINK_ACCOUNT_ID;
+          await runQ(
+            `UPDATE subjects SET
+              imglink_account_id = CASE WHEN imglink_account_id = '' OR imglink_account_id IS NULL THEN $1 ELSE imglink_account_id END,
+              imglink_folder_name = CASE WHEN imglink_folder_name = '' OR imglink_folder_name IS NULL THEN name ELSE imglink_folder_name END
+             WHERE imglink_account_id = '' OR imglink_account_id IS NULL OR imglink_folder_name = '' OR imglink_folder_name IS NULL`,
+            [defaultAcctId]
           );
         }
       }
-      if (parsedAccounts.length > 0) {
-        const defaultAcctId = parsedAccounts[0].id || PRIMARY_IMGLINK_ACCOUNT_ID;
-        await pool.query(
-          `UPDATE subjects SET
-            imglink_account_id = CASE WHEN imglink_account_id = '' OR imglink_account_id IS NULL THEN $1 ELSE imglink_account_id END,
-            imglink_folder_name = CASE WHEN imglink_folder_name = '' OR imglink_folder_name IS NULL THEN name ELSE imglink_folder_name END
-           WHERE imglink_account_id = '' OR imglink_account_id IS NULL OR imglink_folder_name = '' OR imglink_folder_name IS NULL`,
-          [defaultAcctId]
-        );
-      }
+    } catch (backfillErr) {
+      console.warn('[Supabase Legacy ImgLink Backfill notice]:', backfillErr.message);
     }
-  } catch (backfillErr) {
-    console.warn('[Supabase Legacy ImgLink Backfill notice]:', backfillErr.message);
-  }
 
-  // Ensure default admin user is seeded on Supabase
-  try {
-    const bcrypt = require('bcryptjs');
-    const targetUser = config.ADMIN_DEFAULT_USER || 'admin';
-    const explicitEnvPassword = process.env.ADMIN_DEFAULT_PASSWORD || process.env.ADMIN_PASSWORD;
-    const targetPass = explicitEnvPassword || config.ADMIN_DEFAULT_PASSWORD || 'admin123';
+    // Ensure default admin user is seeded on Supabase
+    try {
+      const bcrypt = require('bcryptjs');
+      const targetUser = config.ADMIN_DEFAULT_USER || 'admin';
+      const explicitEnvPassword = process.env.ADMIN_DEFAULT_PASSWORD || process.env.ADMIN_PASSWORD;
+      const targetPass = explicitEnvPassword || config.ADMIN_DEFAULT_PASSWORD || 'admin123';
 
-    const adminCheck = await pool.query('SELECT id, username, password_hash FROM admins WHERE LOWER(username) = LOWER($1)', [targetUser]);
-    if (adminCheck.rows.length === 0) {
-      // Check if there are ANY admins
-      const anyAdmin = await pool.query('SELECT id, username, password_hash FROM admins LIMIT 1');
-      if (anyAdmin.rows.length === 0) {
-        const defaultHash = await bcrypt.hash(targetPass, 10);
-        await pool.query(
-          'INSERT INTO admins (username, password_hash) VALUES ($1, $2)',
-          [targetUser, defaultHash]
-        );
-        console.log(`[Supabase Migrations] Seeded default admin "${targetUser}" into Supabase`);
+      const adminCheck = await runQ('SELECT id, username, password_hash FROM admins WHERE LOWER(username) = LOWER($1)', [targetUser]);
+      if (adminCheck.rows.length === 0) {
+        const anyAdmin = await runQ('SELECT id, username, password_hash FROM admins LIMIT 1');
+        if (anyAdmin.rows.length === 0) {
+          const defaultHash = await bcrypt.hash(targetPass, 10);
+          await runQ(
+            'INSERT INTO admins (username, password_hash) VALUES ($1, $2)',
+            [targetUser, defaultHash]
+          );
+          console.log(`[Supabase Migrations] Seeded default admin "${targetUser}" into Supabase`);
+        } else if (explicitEnvPassword) {
+          const adminRow = anyAdmin.rows[0];
+          const isMatch = await bcrypt.compare(explicitEnvPassword, adminRow.password_hash);
+          if (!isMatch) {
+            const newHash = await bcrypt.hash(explicitEnvPassword, 10);
+            await runQ('UPDATE admins SET password_hash = $1, username = $2 WHERE id = $3', [newHash, targetUser, adminRow.id]);
+            console.log(`[Supabase Migrations] Synchronized admin "${targetUser}" credentials from environment variable in Supabase`);
+          }
+        }
       } else if (explicitEnvPassword) {
-        // Only override existing admin password if ADMIN_PASSWORD is explicitly set in env
-        const adminRow = anyAdmin.rows[0];
+        const adminRow = adminCheck.rows[0];
         const isMatch = await bcrypt.compare(explicitEnvPassword, adminRow.password_hash);
         if (!isMatch) {
           const newHash = await bcrypt.hash(explicitEnvPassword, 10);
-          await pool.query('UPDATE admins SET password_hash = $1, username = $2 WHERE id = $3', [newHash, targetUser, adminRow.id]);
-          console.log(`[Supabase Migrations] Synchronized admin "${targetUser}" credentials from environment variable in Supabase`);
+          await runQ('UPDATE admins SET password_hash = $1 WHERE id = $2', [newHash, adminRow.id]);
+          console.log(`[Supabase Migrations] Synchronized admin "${targetUser}" password from environment variable in Supabase`);
         }
       }
-    } else if (explicitEnvPassword) {
-      // Only override existing admin password if ADMIN_PASSWORD is explicitly set in env
-      const adminRow = adminCheck.rows[0];
-      const isMatch = await bcrypt.compare(explicitEnvPassword, adminRow.password_hash);
-      if (!isMatch) {
-        const newHash = await bcrypt.hash(explicitEnvPassword, 10);
-        await pool.query('UPDATE admins SET password_hash = $1 WHERE id = $2', [newHash, adminRow.id]);
-        console.log(`[Supabase Migrations] Synchronized admin "${targetUser}" password from environment variable in Supabase`);
-      }
+    } catch (adminErr) {
+      console.warn('[Supabase Migrations] Admin sync warning:', adminErr.message);
     }
-  } catch (adminErr) {
-    console.warn('[Supabase Migrations] Admin sync warning:', adminErr.message);
-  }
 
-  console.log('[Supabase Migrations] Schema synced successfully');
+    console.log('[Supabase Migrations] Schema synced successfully');
+  } finally {
+    try { await runQ('SELECT pg_advisory_unlock(8812345)'); } catch (_) {}
+    if (client && typeof client.release === 'function') {
+      client.release();
+    }
+  }
 }
 
 /**
@@ -705,7 +739,13 @@ async function initSupabase(connectionString) {
     ssl: { rejectUnauthorized: false },
     max: 10,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 10000
+    connectionTimeoutMillis: 10000,
+    keepAlive: true
+  });
+
+  // Prevent unhandled idle socket errors from crashing Node process
+  pool.on('error', (err) => {
+    console.warn('[Supabase Pool Idle Client Notice]:', err.message);
   });
 
   // Test connection
@@ -1064,6 +1104,8 @@ async function runMigrations() {
       ['imglink_album_id', "TEXT DEFAULT ''"]
     ]);
     await sqliteRun('CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_subjects_active_created ON subjects(is_active, created_at DESC)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_subjects_country ON subjects(country)');
 
     await ensureSqliteColumns('media', [
       ['status', "TEXT DEFAULT 'active'"],
@@ -1087,6 +1129,11 @@ async function runMigrations() {
       ['imglink_account_id', "TEXT DEFAULT ''"]
     ]);
     await sqliteRun('CREATE INDEX IF NOT EXISTS idx_media_user ON media(user_id)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_media_subject_created ON media(subject_id, created_at DESC, id DESC)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at DESC, id DESC)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_likes_created ON likes(created_at DESC)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_likes_media_created ON likes(media_id, created_at)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_comments_media_created ON comments(media_id, created_at DESC)');
 
     await ensureSqliteColumns('ai_settings', [
       ['imglink_api_key', "TEXT DEFAULT ''"],

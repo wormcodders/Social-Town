@@ -435,25 +435,24 @@ class SubjectProfile {
   }
 
   /**
-   * Render Scrollable Feed (Posts tab - Instagram Style)
+   * Disconnect active progressive render observer when switching tabs
    */
-  renderPostsFeed() {
-    const feedEl = document.getElementById('posts-feed');
-    const emptyEl = document.getElementById('empty-state');
-
-    if (this.media.length === 0) {
-      feedEl.innerHTML = '';
-      emptyEl.classList.remove('hidden');
-      return;
+  disconnectChunkObserver() {
+    if (this._chunkObserver) {
+      this._chunkObserver.disconnect();
+      this._chunkObserver = null;
     }
+    document.getElementById('progressive-scroll-sentinel')?.remove();
+  }
 
-    emptyEl.classList.add('hidden');
+  /**
+   * Bind event handlers to a specific list/NodeList of .ig-feed-card elements
+   */
+  bindFeedCards(cards) {
+    cards.forEach(card => {
+      if (card.dataset.bound === '1') return;
+      card.dataset.bound = '1';
 
-    const feedHTML = this.media.map((item, index) => this.renderFeedCard(item, index)).join('');
-    feedEl.innerHTML = feedHTML;
-
-    // Bind feed card interactions
-    feedEl.querySelectorAll('.ig-feed-card').forEach(card => {
       const mediaId = card.dataset.id;
       const mediaWrap = card.querySelector('.feed-media-wrap');
       const likeBtn = card.querySelector('.feed-like-btn');
@@ -549,12 +548,78 @@ class SubjectProfile {
         }
       });
     });
+  }
 
-    // Initialize auto-pause on scroll & mutual exclusion
+  /**
+   * Append subsequent batches incrementally as user scrolls near bottom
+   */
+  setupProgressiveScroll(container, totalItems, batchSize, renderBatchFn) {
+    this.disconnectChunkObserver();
+    if (totalItems <= batchSize || !('IntersectionObserver' in window)) return;
+
+    let renderedCount = batchSize;
+    const sentinel = document.createElement('div');
+    sentinel.id = 'progressive-scroll-sentinel';
+    sentinel.style.cssText = 'height: 2px; width: 100%; grid-column: 1 / -1;';
+    container.insertAdjacentElement('afterend', sentinel);
+
+    this._chunkObserver = new IntersectionObserver((entries) => {
+      if (!entries.some(e => e.isIntersecting)) return;
+      const nextEnd = Math.min(renderedCount + batchSize, totalItems);
+      renderBatchFn(renderedCount, nextEnd);
+      renderedCount = nextEnd;
+      if (renderedCount >= totalItems) {
+        this.disconnectChunkObserver();
+      }
+    }, { rootMargin: '600px 0px', threshold: 0.01 });
+
+    this._chunkObserver.observe(sentinel);
+  }
+
+  /**
+   * Render Scrollable Feed (Posts tab - Instagram Style, progressively chunked)
+   */
+  renderPostsFeed() {
+    this.disconnectChunkObserver();
+    const feedEl = document.getElementById('posts-feed');
+    const emptyEl = document.getElementById('empty-state');
+
+    if (this.media.length === 0) {
+      feedEl.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+
+    const batchSize = ('IntersectionObserver' in window) ? 20 : this.media.length;
+    const firstBatch = this.media.slice(0, batchSize);
+    feedEl.innerHTML = firstBatch.map((item, index) => this.renderFeedCard(item, index)).join('');
+    this.bindFeedCards(feedEl.querySelectorAll('.ig-feed-card'));
+
+    // Initialize auto-pause on scroll, mutual exclusion, and lazy loading
     this.setupVideoScrollObserver();
     this.setupSingleVideoPlayback();
-    // Initialize Instagram-style lazy loading for media
     this.setupFeedLazyLoading();
+
+    this.setupProgressiveScroll(feedEl, this.media.length, batchSize, (start, end) => {
+      const slice = this.media.slice(start, end);
+      const html = slice.map((item, idx) => this.renderFeedCard(item, start + idx)).join('');
+      const prevCount = feedEl.children.length;
+      feedEl.insertAdjacentHTML('beforeend', html);
+      const added = Array.from(feedEl.children).slice(prevCount);
+      this.bindFeedCards(added);
+      added.forEach(card => {
+        const wrap = card.querySelector('.feed-media-wrap');
+        if (wrap && wrap.querySelector('.lazy-media') && this._feedLazyObserver) {
+          this._feedLazyObserver.observe(wrap);
+        }
+        const vid = card.querySelector('.feed-video');
+        if (vid && this._videoObserver) {
+          this._videoObserver.observe(vid);
+        }
+      });
+    });
   }
 
   /**
@@ -763,13 +828,31 @@ class SubjectProfile {
   }
 
   /**
-   * Render 3-column tile grid (for Photos and Videos tabs)
+   * Render 3-column tile grid (for Photos and Videos tabs, progressively chunked)
    */
   renderTileGrid(items) {
+    this.disconnectChunkObserver();
     const gridEl = document.getElementById('media-grid');
-    gridEl.innerHTML = items.map((item, index) => this.renderTile(item, index)).join('');
+    const batchSize = ('IntersectionObserver' in window) ? 30 : items.length;
+    const firstBatch = items.slice(0, batchSize);
+    gridEl.innerHTML = firstBatch.map((item, index) => this.renderTile(item, index)).join('');
     this.setupLazyLoading();
     this.setupHoverInteractions();
+
+    this.setupProgressiveScroll(gridEl, items.length, batchSize, (start, end) => {
+      const slice = items.slice(start, end);
+      const html = slice.map((item, idx) => this.renderTile(item, start + idx)).join('');
+      const prevCount = gridEl.children.length;
+      gridEl.insertAdjacentHTML('beforeend', html);
+      const added = Array.from(gridEl.children).slice(prevCount);
+      this.setupHoverInteractions(added);
+      added.forEach(tile => {
+        const lazyImg = tile.querySelector('.ig-tile-image.lazy-tile');
+        if (lazyImg && this._tileObserver) {
+          this._tileObserver.observe(lazyImg);
+        }
+      });
+    });
   }
 
   /**
@@ -824,7 +907,7 @@ class SubjectProfile {
     }
 
     return `
-      <article class="ig-media-tile protected-media" data-id="${item.id}" data-type="${item.type}" tabindex="0" role="button" aria-label="View ${this.escapeHtml(titleText) || 'media'}" style="animation-delay: ${index * 0.04}s">
+      <article class="ig-media-tile protected-media" data-id="${item.id}" data-type="${item.type}" tabindex="0" role="button" aria-label="View ${this.escapeHtml(titleText) || 'media'}" style="animation-delay: ${Math.min(index, 12) * 0.03}s">
         <div class="ig-tile-media" style="background-color: ${placeholderColor}">
           ${mediaContent}
           <div class="media-shield"></div>
@@ -1268,9 +1351,11 @@ class SubjectProfile {
   /**
    * Setup hover interactions for tiles (Photos and Videos grid)
    */
-  setupHoverInteractions() {
-    const tiles = document.querySelectorAll('.ig-media-tile');
+  setupHoverInteractions(tileList = null) {
+    const tiles = tileList || document.querySelectorAll('.ig-media-tile');
     tiles.forEach(tile => {
+      if (tile.dataset.bound === '1') return;
+      tile.dataset.bound = '1';
       tile.addEventListener('click', () => {
         this.openMedia(tile.dataset.id);
       });
@@ -1382,6 +1467,10 @@ class SubjectProfile {
       return;
     }
 
+    if (this._tileObserver) {
+      this._tileObserver.disconnect();
+    }
+
     const tileObserver = new IntersectionObserver((entries, observer) => {
       entries.forEach(entry => {
         if (entry.isIntersecting) {
@@ -1395,6 +1484,8 @@ class SubjectProfile {
         }
       });
     }, { rootMargin: '250px 0px', threshold: 0.01 });
+
+    this._tileObserver = tileObserver;
 
     document.querySelectorAll('.ig-tile-image.lazy-tile').forEach(img => {
       tileObserver.observe(img);

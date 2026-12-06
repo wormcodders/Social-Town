@@ -11,6 +11,11 @@ const aiWorker = require('../utils/aiBackgroundWorker');
 const cloudStorage = require('../utils/cloudStorage');
 const trafficAnalytics = require('../utils/trafficAnalytics');
 const {
+  getSubjectSafeColumns,
+  getMediaSafeColumns,
+  invalidateCache
+} = require('../utils/queryHelpers');
+const {
   adminLoginSchema: loginSchema,
   createSubjectSchema,
   updateSubjectSchema,
@@ -177,7 +182,9 @@ router.post('/subjects', adminAuth, asyncHandler(async (req, res) => {
     [name, finalSlug, bio || null, avatar_url || null, country || '', age || null, is_featured ? 1 : 0, activeFlag, pinnedAccountId, name]
   );
 
-  const subject = await dbGet('SELECT * FROM subjects WHERE id = ?', [result.lastID]);
+  const subject = await dbGet(`SELECT ${getSubjectSafeColumns('')} FROM subjects WHERE id = ?`, [result.lastID]);
+  invalidateCache('public:countries');
+  invalidateCache('public:trending_banner');
 
   // Pre-create folder on ImgLink for this profile on its pinned account if cloud storage is configured
   if (assignedAccount?.api_key) {
@@ -201,16 +208,33 @@ router.post('/subjects', adminAuth, asyncHandler(async (req, res) => {
 
 // GET /api/admin/subjects - List all subjects (including inactive)
 router.get('/subjects', adminAuth, asyncHandler(async (req, res) => {
-  const { page = 1, limit = 20, search, status, featured, dateRange, hasAvatar, sort = 'created_at', order = 'desc' } = req.query;
-  const offset = (page - 1) * limit;
+  const { page = 1, limit = 20, search, status, featured, dateRange, hasAvatar, sort = 'created_at', order = 'desc', minimal, fields } = req.query;
+
+  // Lightweight path for filter dropdowns (name + id only)
+  if (minimal === '1' || minimal === 'true' || fields === 'options') {
+    const subjects = await dbAll('SELECT id, name, slug, is_active FROM subjects ORDER BY name ASC');
+    return res.json({
+      subjects,
+      pagination: { page: 1, limit: subjects.length, total: subjects.length, pages: 1 }
+    });
+  }
+
+  const parsedLimit = Math.max(1, parseInt(limit, 10) || 20);
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const offset = (parsedPage - 1) * parsedLimit;
 
   let query = `
-    SELECT s.*,
+    SELECT ${getSubjectSafeColumns('s')},
       u.username as creator_username,
       u.avatar_url as creator_avatar_url,
-      (SELECT COUNT(*) FROM media WHERE subject_id = s.id) as media_count
+      COALESCE(mc.media_count, 0) as media_count
     FROM subjects s
     LEFT JOIN users u ON u.id = s.user_id
+    LEFT JOIN (
+      SELECT subject_id, COUNT(*) as media_count
+      FROM media
+      GROUP BY subject_id
+    ) mc ON mc.subject_id = s.id
   `;
   let countQuery = 'SELECT COUNT(*) as total FROM subjects s';
   const params = [];
@@ -261,27 +285,36 @@ router.get('/subjects', adminAuth, asyncHandler(async (req, res) => {
   }
 
   // Sorting
-  const allowedSortFields = ['created_at', 'name', 'updated_at', 'is_active', 'is_featured', 'media_count'];
-  const sortField = allowedSortFields.includes(sort) ? sort : 'created_at';
+  const allowedSortFields = {
+    created_at: 's.created_at',
+    name: 's.name',
+    updated_at: 's.updated_at',
+    is_active: 's.is_active',
+    is_featured: 's.is_featured',
+    media_count: 'media_count'
+  };
+  const sortField = allowedSortFields[sort] || 's.created_at';
   const sortOrder = order === 'asc' ? 'ASC' : 'DESC';
   query += ` ORDER BY ${sortField} ${sortOrder}`;
 
   // Pagination
   query += ' LIMIT ? OFFSET ?';
-  params.push(parseInt(limit), offset);
+  params.push(parsedLimit, offset);
 
-  const subjects = await dbAll(query, params);
+  const [subjects, countRow] = await Promise.all([
+    dbAll(query, params),
+    dbGet(countQuery, countParams.length > 0 ? countParams : [])
+  ]);
 
-  // Get total count
-  const { total } = await dbGet(countQuery, countParams.length > 0 ? countParams : []);
+  const total = Number(countRow?.total || 0);
 
   res.json({
-    subjects,
+    subjects: subjects.map(s => ({ ...s, media_count: Number(s.media_count || 0) })),
     pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page: parsedPage,
+      limit: parsedLimit,
       total,
-      pages: Math.ceil(total / limit),
+      pages: Math.ceil(total / parsedLimit) || 1,
     },
   });
 }));
@@ -291,7 +324,7 @@ router.get('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
   const { id } = req.params;
 
   const subject = await dbGet(`
-    SELECT s.*,
+    SELECT ${getSubjectSafeColumns('s')},
       u.username as creator_username,
       u.avatar_url as creator_avatar_url,
       (SELECT COUNT(*) FROM media WHERE subject_id = s.id) as media_count
@@ -305,7 +338,7 @@ router.get('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
   }
 
   res.json({
-    subject,
+    subject: { ...subject, media_count: Number(subject.media_count || 0) },
   });
 }));
 
@@ -494,159 +527,168 @@ router.get('/users', adminAuth, asyncHandler(async (req, res) => {
   });
 }));
 
-// GET /api/admin/stats - Dashboard stats
+// GET /api/admin/stats - Dashboard stats (single combined query)
 router.get('/stats', adminAuth, asyncHandler(async (req, res) => {
-  const usersCount = await dbGet('SELECT COUNT(*) as count FROM users');
-  const subjectsCount = await dbGet('SELECT COUNT(*) as count FROM subjects WHERE is_active = 1');
-  const mediaCount = await dbGet('SELECT COUNT(*) as count FROM media');
-  const likesCount = await dbGet('SELECT COUNT(*) as count FROM likes');
-  const commentsCount = await dbGet('SELECT COUNT(*) as count FROM comments');
-  const sharesResult = await dbGet('SELECT COALESCE(SUM(share_count), 0) as count FROM media');
-  const errorsResult = await dbGet("SELECT COUNT(*) as count FROM error_logs WHERE status = 'unresolved'").catch(() => ({ count: 0 }));
+  let row;
+  try {
+    row = await dbGet(`
+      SELECT
+        (SELECT COUNT(*) FROM users) as users,
+        (SELECT COUNT(*) FROM subjects WHERE is_active = 1) as subjects,
+        (SELECT COUNT(*) FROM media) as media,
+        (SELECT COUNT(*) FROM likes) as likes,
+        (SELECT COUNT(*) FROM comments) as comments,
+        (SELECT COALESCE(SUM(share_count), 0) FROM media) as shares,
+        (SELECT COUNT(*) FROM error_logs WHERE status = 'unresolved') as unresolved_errors
+    `);
+  } catch (_) {
+    row = await dbGet(`
+      SELECT
+        (SELECT COUNT(*) FROM users) as users,
+        (SELECT COUNT(*) FROM subjects WHERE is_active = 1) as subjects,
+        (SELECT COUNT(*) FROM media) as media,
+        (SELECT COUNT(*) FROM likes) as likes,
+        (SELECT COUNT(*) FROM comments) as comments,
+        (SELECT COALESCE(SUM(share_count), 0) FROM media) as shares
+    `);
+  }
 
-  const likes = Number(likesCount?.count || 0);
-  const comments = Number(commentsCount?.count || 0);
-  const shares = Number(sharesResult?.count || 0);
+  const likes = Number(row?.likes || 0);
+  const comments = Number(row?.comments || 0);
+  const shares = Number(row?.shares || 0);
 
   res.json({
     stats: {
-      users: Number(usersCount?.count || 0),
-      subjects: Number(subjectsCount?.count || 0),
-      media: Number(mediaCount?.count || 0),
+      users: Number(row?.users || 0),
+      subjects: Number(row?.subjects || 0),
+      media: Number(row?.media || 0),
       likes,
       comments,
       shares,
       total_engagements: likes + comments + shares,
-      unresolved_errors: Number(errorsResult?.count || 0),
+      unresolved_errors: Number(row?.unresolved_errors || 0),
     },
   });
 }));
 
 // GET /api/admin/engagement-summary - Summary of viewer engagements & favorites
 router.get('/engagement-summary', adminAuth, asyncHandler(async (req, res) => {
-  const likesCount = await dbGet('SELECT COUNT(*) as count FROM likes');
-  const commentsCount = await dbGet('SELECT COUNT(*) as count FROM comments');
-  const sharesResult = await dbGet('SELECT COALESCE(SUM(share_count), 0) as count FROM media');
+  const [countsRow, mostLiked, mostCommented, mostShared, topOverall, recentLikes, recentComments] = await Promise.all([
+    dbGet(`
+      SELECT
+        (SELECT COUNT(*) FROM likes) as likes,
+        (SELECT COUNT(*) FROM comments) as comments,
+        (SELECT COALESCE(SUM(share_count), 0) FROM media) as shares
+    `),
+    dbAll(`
+      SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COUNT(l.id) as count
+      FROM subjects s
+      JOIN media m ON m.subject_id = s.id
+      JOIN likes l ON l.media_id = m.id
+      WHERE s.is_active = 1
+      GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
+      ORDER BY count DESC
+      LIMIT 6
+    `),
+    dbAll(`
+      SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COUNT(c.id) as count
+      FROM subjects s
+      JOIN media m ON m.subject_id = s.id
+      JOIN comments c ON c.media_id = m.id
+      WHERE s.is_active = 1
+      GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
+      ORDER BY count DESC
+      LIMIT 6
+    `),
+    dbAll(`
+      SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COALESCE(SUM(m.share_count), 0) as count
+      FROM subjects s
+      JOIN media m ON m.subject_id = s.id
+      WHERE s.is_active = 1
+      GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
+      HAVING COALESCE(SUM(m.share_count), 0) > 0
+      ORDER BY count DESC
+      LIMIT 6
+    `),
+    dbAll(`
+      SELECT 
+        s.id, s.name, s.slug, s.avatar_url, s.country,
+        COALESCE(l.like_count, 0) as likes,
+        COALESCE(c.comment_count, 0) as comments,
+        COALESCE(m_shares.share_count, 0) as shares,
+        (COALESCE(l.like_count, 0) + COALESCE(c.comment_count, 0) + COALESCE(m_shares.share_count, 0)) as total_score
+      FROM subjects s
+      LEFT JOIN (
+        SELECT m.subject_id, COUNT(l2.id) as like_count
+        FROM media m
+        JOIN likes l2 ON l2.media_id = m.id
+        GROUP BY m.subject_id
+      ) l ON l.subject_id = s.id
+      LEFT JOIN (
+        SELECT m.subject_id, COUNT(c2.id) as comment_count
+        FROM media m
+        JOIN comments c2 ON c2.media_id = m.id
+        GROUP BY m.subject_id
+      ) c ON c.subject_id = s.id
+      LEFT JOIN (
+        SELECT m.subject_id, SUM(m.share_count) as share_count
+        FROM media m
+        GROUP BY m.subject_id
+      ) m_shares ON m_shares.subject_id = s.id
+      WHERE s.is_active = 1
+      ORDER BY total_score DESC
+      LIMIT 10
+    `),
+    dbAll(`
+      SELECT 
+        'like' as activity_type,
+        l.id,
+        l.created_at,
+        COALESCE(u.username, 'Viewer') as user_name,
+        u.avatar_url as user_avatar,
+        s.id as subject_id,
+        s.name as subject_name,
+        s.slug as subject_slug,
+        s.avatar_url as subject_avatar,
+        m.id as media_id,
+        m.thumb_url as media_thumb,
+        m.type as media_type,
+        NULL as comment_text
+      FROM likes l
+      LEFT JOIN users u ON u.id = l.user_id
+      JOIN media m ON m.id = l.media_id
+      JOIN subjects s ON s.id = m.subject_id
+      ORDER BY l.created_at DESC
+      LIMIT 15
+    `),
+    dbAll(`
+      SELECT 
+        'comment' as activity_type,
+        c.id,
+        c.created_at,
+        COALESCE(u.username, c.guest_name, 'Guest') as user_name,
+        u.avatar_url as user_avatar,
+        s.id as subject_id,
+        s.name as subject_name,
+        s.slug as subject_slug,
+        s.avatar_url as subject_avatar,
+        m.id as media_id,
+        m.thumb_url as media_thumb,
+        m.type as media_type,
+        c.content as comment_text
+      FROM comments c
+      LEFT JOIN users u ON u.id = c.user_id
+      JOIN media m ON m.id = c.media_id
+      JOIN subjects s ON s.id = m.subject_id
+      ORDER BY c.created_at DESC
+      LIMIT 15
+    `)
+  ]);
 
-  const totalLikes = Number(likesCount?.count || 0);
-  const totalComments = Number(commentsCount?.count || 0);
-  const totalShares = Number(sharesResult?.count || 0);
+  const totalLikes = Number(countsRow?.likes || 0);
+  const totalComments = Number(countsRow?.comments || 0);
+  const totalShares = Number(countsRow?.shares || 0);
   const totalEngagements = totalLikes + totalComments + totalShares;
-
-  // Most liked active profiles
-  const mostLiked = await dbAll(`
-    SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COUNT(l.id) as count
-    FROM subjects s
-    JOIN media m ON m.subject_id = s.id
-    JOIN likes l ON l.media_id = m.id
-    WHERE s.is_active = 1
-    GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
-    ORDER BY count DESC
-    LIMIT 6
-  `);
-
-  // Most commented active profiles
-  const mostCommented = await dbAll(`
-    SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COUNT(c.id) as count
-    FROM subjects s
-    JOIN media m ON m.subject_id = s.id
-    JOIN comments c ON c.media_id = m.id
-    WHERE s.is_active = 1
-    GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
-    ORDER BY count DESC
-    LIMIT 6
-  `);
-
-  // Most shared active profiles
-  const mostShared = await dbAll(`
-    SELECT s.id, s.name, s.slug, s.avatar_url, s.country, COALESCE(SUM(m.share_count), 0) as count
-    FROM subjects s
-    JOIN media m ON m.subject_id = s.id
-    WHERE s.is_active = 1
-    GROUP BY s.id, s.name, s.slug, s.avatar_url, s.country
-    HAVING COALESCE(SUM(m.share_count), 0) > 0
-    ORDER BY count DESC
-    LIMIT 6
-  `);
-
-  // Top overall profiles
-  const topOverall = await dbAll(`
-    SELECT 
-      s.id, s.name, s.slug, s.avatar_url, s.country,
-      COALESCE(l.like_count, 0) as likes,
-      COALESCE(c.comment_count, 0) as comments,
-      COALESCE(m_shares.share_count, 0) as shares,
-      (COALESCE(l.like_count, 0) + COALESCE(c.comment_count, 0) + COALESCE(m_shares.share_count, 0)) as total_score
-    FROM subjects s
-    LEFT JOIN (
-      SELECT m.subject_id, COUNT(l2.id) as like_count
-      FROM media m
-      JOIN likes l2 ON l2.media_id = m.id
-      GROUP BY m.subject_id
-    ) l ON l.subject_id = s.id
-    LEFT JOIN (
-      SELECT m.subject_id, COUNT(c2.id) as comment_count
-      FROM media m
-      JOIN comments c2 ON c2.media_id = m.id
-      GROUP BY m.subject_id
-    ) c ON c.subject_id = s.id
-    LEFT JOIN (
-      SELECT m.subject_id, SUM(m.share_count) as share_count
-      FROM media m
-      GROUP BY m.subject_id
-    ) m_shares ON m_shares.subject_id = s.id
-    WHERE s.is_active = 1
-    ORDER BY total_score DESC
-    LIMIT 10
-  `);
-
-  // Recent likes (up to 15)
-  const recentLikes = await dbAll(`
-    SELECT 
-      'like' as activity_type,
-      l.id,
-      l.created_at,
-      COALESCE(u.username, 'Viewer') as user_name,
-      u.avatar_url as user_avatar,
-      s.id as subject_id,
-      s.name as subject_name,
-      s.slug as subject_slug,
-      s.avatar_url as subject_avatar,
-      m.id as media_id,
-      m.thumb_url as media_thumb,
-      m.type as media_type,
-      NULL as comment_text
-    FROM likes l
-    LEFT JOIN users u ON u.id = l.user_id
-    JOIN media m ON m.id = l.media_id
-    JOIN subjects s ON s.id = m.subject_id
-    ORDER BY l.created_at DESC
-    LIMIT 15
-  `);
-
-  // Recent comments (up to 15)
-  const recentComments = await dbAll(`
-    SELECT 
-      'comment' as activity_type,
-      c.id,
-      c.created_at,
-      COALESCE(u.username, c.guest_name, 'Guest') as user_name,
-      u.avatar_url as user_avatar,
-      s.id as subject_id,
-      s.name as subject_name,
-      s.slug as subject_slug,
-      s.avatar_url as subject_avatar,
-      m.id as media_id,
-      m.thumb_url as media_thumb,
-      m.type as media_type,
-      c.content as comment_text
-    FROM comments c
-    LEFT JOIN users u ON u.id = c.user_id
-    JOIN media m ON m.id = c.media_id
-    JOIN subjects s ON s.id = m.subject_id
-    ORDER BY c.created_at DESC
-    LIMIT 15
-  `);
 
   const recentEngagements = [...recentLikes, ...recentComments]
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
@@ -1417,28 +1459,32 @@ router.post('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
 router.get('/subjects/:id/media', adminAuth, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { page = 1, limit = 50 } = req.query;
-  const offset = (page - 1) * limit;
+  const parsedLimit = Math.max(1, parseInt(limit, 10) || 50);
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const offset = (parsedPage - 1) * parsedLimit;
 
-  // Verify subject exists
-  const subject = await dbGet('SELECT id, name FROM subjects WHERE id = ?', [id]);
+  const [subject, media, countRow] = await Promise.all([
+    dbGet('SELECT id, name FROM subjects WHERE id = ?', [id]),
+    dbAll(
+      `SELECT ${getMediaSafeColumns('')} FROM media WHERE subject_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+      [id, parsedLimit, offset]
+    ),
+    dbGet('SELECT COUNT(*) as total FROM media WHERE subject_id = ?', [id])
+  ]);
+
   if (!subject) {
     return res.status(404).json({ error: 'Subject not found' });
   }
 
-  const media = await dbAll(
-    'SELECT * FROM media WHERE subject_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
-    [id, parseInt(limit), offset]
-  );
-
-  const { total } = await dbGet('SELECT COUNT(*) as total FROM media WHERE subject_id = ?', [id]);
+  const total = Number(countRow?.total || 0);
 
   res.json({
     media,
     pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page: parsedPage,
+      limit: parsedLimit,
       total,
-      pages: Math.ceil(total / limit),
+      pages: Math.ceil(total / parsedLimit) || 1,
     },
   });
 }));
@@ -1864,13 +1910,15 @@ router.get('/media', adminAuth, asyncHandler(async (req, res) => {
   const parsedPage = Math.max(1, parseInt(page, 10) || 1);
   const offset = (parsedPage - 1) * parsedLimit;
 
-  // Base query with subject info
+  // Base query with subject info (explicit columns without embedding vector)
   let query = `
-    SELECT m.*, s.name as subject_name, s.slug as subject_slug 
+    SELECT ${getMediaSafeColumns('m')}, s.name as subject_name, s.slug as subject_slug 
     FROM media m 
     LEFT JOIN subjects s ON m.subject_id = s.id
   `;
-  let countQuery = 'SELECT COUNT(*) as total FROM media m LEFT JOIN subjects s ON m.subject_id = s.id';
+  let countQuery = targetSubjectId || (search && search.trim())
+    ? 'SELECT COUNT(*) as total FROM media m LEFT JOIN subjects s ON m.subject_id = s.id'
+    : 'SELECT COUNT(*) as total FROM media m';
   const params = [];
   const countParams = [];
   const conditions = [];
@@ -1953,11 +2001,12 @@ router.get('/media', adminAuth, asyncHandler(async (req, res) => {
   query += ' LIMIT ? OFFSET ?';
   params.push(parsedLimit, offset);
 
-  const media = await dbAll(query, params);
+  const [media, countRow] = await Promise.all([
+    dbAll(query, params),
+    dbGet(countQuery, countParams.length > 0 ? countParams : [])
+  ]);
 
-  // Get total count
-  const countRow = await dbGet(countQuery, countParams.length > 0 ? countParams : []);
-  const total = countRow?.total || 0;
+  const total = Number(countRow?.total || 0);
   const totalPages = Math.ceil(total / parsedLimit) || 1;
 
   res.json({
@@ -2223,23 +2272,22 @@ router.get('/users/:id/media', adminAuth, asyncHandler(async (req, res) => {
   const limit = parseInt(req.query.limit) || 20;
   const offset = (page - 1) * limit;
 
-  const media = await dbAll(`
-    SELECT 
-      m.*,
-      s.name as subject_name,
-      s.slug as subject_slug
-    FROM media m
-    LEFT JOIN subjects s ON m.subject_id = s.id
-    WHERE m.user_id = ?
-    ORDER BY m.created_at DESC
-    LIMIT ? OFFSET ?
-  `, [userId, limit, offset]);
+  const [media, countResult] = await Promise.all([
+    dbAll(`
+      SELECT 
+        ${getMediaSafeColumns('m')},
+        s.name as subject_name,
+        s.slug as subject_slug
+      FROM media m
+      LEFT JOIN subjects s ON m.subject_id = s.id
+      WHERE m.user_id = ?
+      ORDER BY m.created_at DESC
+      LIMIT ? OFFSET ?
+    `, [userId, limit, offset]),
+    dbGet('SELECT COUNT(*) as total FROM media WHERE user_id = ?', [userId])
+  ]);
 
-  const countResult = await dbGet(`
-    SELECT COUNT(*) as total FROM media WHERE user_id = ?
-  `, [userId]);
-
-  const total = countResult?.total || 0;
+  const total = Number(countResult?.total || 0);
 
   res.json({
     media: media.map(m => ({
@@ -2259,7 +2307,7 @@ router.get('/users/:id/subjects', adminAuth, asyncHandler(async (req, res) => {
 
   const subjects = await dbAll(`
     SELECT 
-      s.*,
+      ${getSubjectSafeColumns('s')},
       (SELECT COUNT(*) FROM media WHERE subject_id = s.id) as media_count
     FROM subjects s
     WHERE s.user_id = ?
@@ -2765,22 +2813,6 @@ router.get('/ai/alerts', adminAuth, asyncHandler(async (req, res) => {
     AND (fm.type != 'duplicate_profile' OR ms.id IS NOT NULL)
   `;
 
-  // Compute exact un-truncated active counts across all alerts
-  const countRows = await dbAll(`
-    SELECT fm.type, COUNT(*) as cnt
-    ${baseFrom}
-    WHERE ${activeValidWhere}
-    GROUP BY fm.type
-  `);
-
-  let duplicateCount = 0;
-  let inconsistencyCount = 0;
-  for (const r of countRows || []) {
-    if (r.type === 'duplicate_profile') duplicateCount = Number(r.cnt || 0);
-    else if (r.type === 'media_inconsistency') inconsistencyCount = Number(r.cnt || 0);
-  }
-  const total = duplicateCount + inconsistencyCount;
-
   const normalizedType = type === 'duplicate' ? 'duplicate_profile'
     : (type === 'inconsistency' ? 'media_inconsistency' : type);
 
@@ -2791,20 +2823,37 @@ router.get('/ai/alerts', adminAuth, asyncHandler(async (req, res) => {
     queryParams.push(normalizedType);
   }
 
+  // Compute exact un-truncated active counts and paginated rows concurrently
+  const [countRows, alerts] = await Promise.all([
+    dbAll(`
+      SELECT fm.type, COUNT(*) as cnt
+      ${baseFrom}
+      WHERE ${activeValidWhere}
+      GROUP BY fm.type
+    `),
+    dbAll(`
+      SELECT fm.*,
+        s.name as subject_name, s.avatar_url as subject_avatar, s.uniqueness_score as subject_uniqueness,
+        ms.name as matched_subject_name, ms.avatar_url as matched_subject_avatar, ms.uniqueness_score as matched_uniqueness,
+        m.type as media_type, m.original_url as media_url, m.thumb_url as media_thumb
+      ${baseFrom}
+      WHERE ${activeValidWhere}${typeCondition}
+      ORDER BY fm.created_at DESC, fm.id DESC
+      LIMIT ? OFFSET ?
+    `, [...queryParams, parsedLimit, offset])
+  ]);
+
+  let duplicateCount = 0;
+  let inconsistencyCount = 0;
+  for (const r of countRows || []) {
+    if (r.type === 'duplicate_profile') duplicateCount = Number(r.cnt || 0);
+    else if (r.type === 'media_inconsistency') inconsistencyCount = Number(r.cnt || 0);
+  }
+  const total = duplicateCount + inconsistencyCount;
+
   const filteredTotal = normalizedType === 'duplicate_profile'
     ? duplicateCount
     : (normalizedType === 'media_inconsistency' ? inconsistencyCount : total);
-
-  const alerts = await dbAll(`
-    SELECT fm.*,
-      s.name as subject_name, s.avatar_url as subject_avatar, s.uniqueness_score as subject_uniqueness,
-      ms.name as matched_subject_name, ms.avatar_url as matched_subject_avatar, ms.uniqueness_score as matched_uniqueness,
-      m.type as media_type, m.original_url as media_url, m.thumb_url as media_thumb
-    ${baseFrom}
-    WHERE ${activeValidWhere}${typeCondition}
-    ORDER BY fm.created_at DESC, fm.id DESC
-    LIMIT ? OFFSET ?
-  `, [...queryParams, parsedLimit, offset]);
 
   const duplicates = alerts.filter(a => a.type === 'duplicate_profile');
   const mediaInconsistencies = alerts.filter(a => a.type === 'media_inconsistency');
@@ -3061,6 +3110,7 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
     JSON.stringify(newRedirectLinks)
   ]);
 
+  invalidateCache('public:ui_settings');
   const updated = await dbGet('SELECT * FROM ui_settings WHERE id = 1');
   if (updated) {
     updated.redirect_links = sanitizeRedirectLinks(updated.redirect_links);
@@ -3098,6 +3148,7 @@ router.post('/ui-settings/icon', adminAuth, asyncHandler(async (req, res) => {
   }
 
   await dbRun('UPDATE ui_settings SET app_icon_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1', [iconUrl]);
+  invalidateCache('public:ui_settings');
 
   res.json({
     success: true,
@@ -3109,6 +3160,7 @@ router.post('/ui-settings/icon', adminAuth, asyncHandler(async (req, res) => {
 // POST /api/admin/ui-settings/reset-icon - Reset App Icon to Default
 router.post('/ui-settings/reset-icon', adminAuth, asyncHandler(async (req, res) => {
   await dbRun("UPDATE ui_settings SET app_icon_url = '', updated_at = CURRENT_TIMESTAMP WHERE id = 1");
+  invalidateCache('public:ui_settings');
   res.json({
     success: true,
     message: 'App icon reset to default successfully',
