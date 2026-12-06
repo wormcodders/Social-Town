@@ -6,9 +6,11 @@ const path = require('path');
 
 async function syncAllVideoThumbnails() {
   const videos = await dbAll(`
-    SELECT id, subject_id, type, original_url, thumb_url, storage_provider
-    FROM media
-    WHERE type = 'video' OR original_url LIKE '%.mp4' OR original_url LIKE '%.webm'
+    SELECT m.id, m.subject_id, m.type, m.original_url, m.thumb_url, m.storage_provider,
+           s.name as subject_name, s.imglink_account_id, s.imglink_folder_name
+    FROM media m
+    LEFT JOIN subjects s ON s.id = m.subject_id
+    WHERE m.type = 'video' OR m.original_url LIKE '%.mp4' OR m.original_url LIKE '%.webm'
   `);
 
   console.log(`[syncVideoThumbnails] Found ${videos.length} videos to verify...`);
@@ -26,13 +28,34 @@ async function syncAllVideoThumbnails() {
     }
 
     let finalThumbUrl = frameResult.url;
+    let posterAccountId = '';
     if (isCloud) {
       try {
         const frameBuf = await fs.promises.readFile(frameResult.filePath);
         const fileName = path.basename(frameResult.filePath);
-        const cloudRes = await cloudStorage.uploadImageToImgLink(frameBuf, fileName, 'image/jpeg');
+        let cloudRes;
+        if (video.subject_id) {
+          const ctx = await cloudStorage.resolveImgLinkContextForSubject({
+            id: video.subject_id,
+            name: video.subject_name || '',
+            imglink_account_id: video.imglink_account_id || '',
+            imglink_folder_name: video.imglink_folder_name || ''
+          });
+          cloudRes = await cloudStorage.uploadImageToImgLink(
+            frameBuf,
+            fileName,
+            'image/jpeg',
+            ctx.apiKey,
+            ctx.folderName,
+            3,
+            { accountId: ctx.accountId, subjectId: video.subject_id, itemType: 'video_thumb' }
+          );
+        } else {
+          cloudRes = await cloudStorage.uploadImageToImgLink(frameBuf, fileName, 'image/jpeg');
+        }
         if (cloudRes && (cloudRes.thumb_url || cloudRes.url)) {
           finalThumbUrl = cloudRes.thumb_url || cloudRes.url;
+          posterAccountId = cloudRes.imglink_account_id || '';
           console.log(`Uploaded first frame to ImgLink: ${finalThumbUrl}`);
         }
       } catch (err) {
@@ -42,7 +65,10 @@ async function syncAllVideoThumbnails() {
       }
     }
 
-    await dbRun('UPDATE media SET thumb_url = ? WHERE id = ?', [finalThumbUrl, video.id]);
+    await dbRun(
+      "UPDATE media SET thumb_url = ?, imglink_account_id = CASE WHEN ? != '' THEN ? ELSE imglink_account_id END WHERE id = ?",
+      [finalThumbUrl, posterAccountId, posterAccountId, video.id]
+    );
     console.log(`Updated video ${video.id} thumb_url -> ${finalThumbUrl}`);
   }
 

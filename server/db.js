@@ -3,6 +3,11 @@ const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const {
+  PRIMARY_IMGLINK_ACCOUNT_ID,
+  normalizeImgLinkAccounts,
+  getPrimaryImgLinkApiKey
+} = require('./utils/imglinkAccounts');
 
 // Ensure data directory exists for SQLite
 const dataDir = path.dirname(config.DB_PATH);
@@ -303,6 +308,9 @@ async function runSupabaseMigrations(pool) {
       uniqueness_score REAL DEFAULT 100.0,
       view_count INTEGER DEFAULT 0,
       user_id INTEGER DEFAULT NULL,
+      imglink_account_id VARCHAR(100) DEFAULT '',
+      imglink_folder_name TEXT DEFAULT '',
+      imglink_album_id VARCHAR(255) DEFAULT '',
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
@@ -328,6 +336,7 @@ async function runSupabaseMigrations(pool) {
       user_id INTEGER DEFAULT NULL,
       storage_provider VARCHAR(50) DEFAULT 'cloud',
       external_id VARCHAR(255) DEFAULT '',
+      imglink_account_id VARCHAR(100) DEFAULT '',
       file_size BIGINT DEFAULT 0,
       local_path TEXT DEFAULT '',
       streamtape_status VARCHAR(50) DEFAULT '',
@@ -380,6 +389,7 @@ async function runSupabaseMigrations(pool) {
       face_consistency_threshold REAL DEFAULT 60.0,
       auto_check_enabled INTEGER DEFAULT 1,
       imglink_api_key TEXT DEFAULT '',
+      imglink_api_keys TEXT DEFAULT '[]',
       catbox_userhash TEXT DEFAULT '',
       streamtape_login TEXT DEFAULT '',
       streamtape_key TEXT DEFAULT '',
@@ -479,6 +489,27 @@ async function runSupabaseMigrations(pool) {
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS imglink_upload_events (
+      id SERIAL PRIMARY KEY,
+      account_id VARCHAR(100) NOT NULL,
+      subject_id INTEGER DEFAULT NULL,
+      item_type VARCHAR(50) DEFAULT 'image',
+      status VARCHAR(50) DEFAULT 'ok',
+      cooldown_until_ms BIGINT DEFAULT 0,
+      created_at_ms BIGINT NOT NULL,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_imglink_events_lookup ON imglink_upload_events(account_id, status, created_at_ms);
+
+    CREATE TABLE IF NOT EXISTS imglink_asset_accounts (
+      id SERIAL PRIMARY KEY,
+      asset_url TEXT UNIQUE NOT NULL,
+      external_id VARCHAR(255) DEFAULT '',
+      account_id VARCHAR(100) NOT NULL,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);
 
@@ -513,6 +544,9 @@ async function runSupabaseMigrations(pool) {
     "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
     "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS uniqueness_score REAL DEFAULT 100.0",
     "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS view_count INTEGER DEFAULT 0",
+    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT ''",
+    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS imglink_folder_name TEXT DEFAULT ''",
+    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS imglink_album_id VARCHAR(255) DEFAULT ''",
     "ALTER TABLE media ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
     "ALTER TABLE media ADD COLUMN IF NOT EXISTS storage_provider VARCHAR(50) DEFAULT 'cloud'",
     "ALTER TABLE media ADD COLUMN IF NOT EXISTS file_size BIGINT DEFAULT 0",
@@ -523,6 +557,8 @@ async function runSupabaseMigrations(pool) {
     "ALTER TABLE media ADD COLUMN IF NOT EXISTS local_path TEXT DEFAULT ''",
     "ALTER TABLE media ADD COLUMN IF NOT EXISTS streamtape_status VARCHAR(50) DEFAULT ''",
     "ALTER TABLE media ADD COLUMN IF NOT EXISTS catbox_status VARCHAR(50) DEFAULT ''",
+    "ALTER TABLE media ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS imglink_api_keys TEXT DEFAULT '[]'",
     "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS streamtape_login TEXT DEFAULT ''",
     "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS streamtape_key TEXT DEFAULT ''",
     "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS scheduler_pair_enabled INTEGER DEFAULT 0",
@@ -577,6 +613,38 @@ async function runSupabaseMigrations(pool) {
     );
   } catch (syncErr) {
     console.warn('[Supabase ai_settings sync notice]:', syncErr.message);
+  }
+
+  // Backfill imglink_api_keys & pin legacy subjects to primary ImgLink account
+  try {
+    const aiRowRes = await pool.query('SELECT imglink_api_key, imglink_api_keys FROM ai_settings WHERE id = 1');
+    const aiRow = aiRowRes.rows[0];
+    if (aiRow) {
+      let parsedAccounts = normalizeImgLinkAccounts(aiRow.imglink_api_keys, '');
+      if (parsedAccounts.length === 0) {
+        const legacyKey = (aiRow.imglink_api_key || config.IMGLINK_API_KEY || '').trim();
+        parsedAccounts = normalizeImgLinkAccounts(config.IMGLINK_API_KEYS || '', legacyKey);
+        if (parsedAccounts.length > 0) {
+          const primaryKey = getPrimaryImgLinkApiKey(parsedAccounts) || legacyKey;
+          await pool.query(
+            'UPDATE ai_settings SET imglink_api_keys = $1, imglink_api_key = $2 WHERE id = 1',
+            [JSON.stringify(parsedAccounts), primaryKey]
+          );
+        }
+      }
+      if (parsedAccounts.length > 0) {
+        const defaultAcctId = parsedAccounts[0].id || PRIMARY_IMGLINK_ACCOUNT_ID;
+        await pool.query(
+          `UPDATE subjects SET
+            imglink_account_id = CASE WHEN imglink_account_id = '' OR imglink_account_id IS NULL THEN $1 ELSE imglink_account_id END,
+            imglink_folder_name = CASE WHEN imglink_folder_name = '' OR imglink_folder_name IS NULL THEN name ELSE imglink_folder_name END
+           WHERE imglink_account_id = '' OR imglink_account_id IS NULL OR imglink_folder_name = '' OR imglink_folder_name IS NULL`,
+          [defaultAcctId]
+        );
+      }
+    }
+  } catch (backfillErr) {
+    console.warn('[Supabase Legacy ImgLink Backfill notice]:', backfillErr.message);
   }
 
   // Ensure default admin user is seeded on Supabase
@@ -758,6 +826,9 @@ async function runMigrations() {
     "  view_count INTEGER DEFAULT 0,",
     "  user_id INTEGER DEFAULT NULL,",
     "  embedding TEXT DEFAULT '',",
+    "  imglink_account_id TEXT DEFAULT '',",
+    "  imglink_folder_name TEXT DEFAULT '',",
+    "  imglink_album_id TEXT DEFAULT '',",
     "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
     "  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP",
     ");",
@@ -782,6 +853,7 @@ async function runMigrations() {
     "  user_id INTEGER DEFAULT NULL,",
     "  storage_provider TEXT DEFAULT 'local',",
     "  external_id TEXT DEFAULT '',",
+    "  imglink_account_id TEXT DEFAULT '',",
     "  embedding TEXT DEFAULT '',",
     "  file_size INTEGER DEFAULT 0,",
     "  local_path TEXT DEFAULT '',",
@@ -848,6 +920,7 @@ async function runMigrations() {
     "  face_consistency_threshold REAL DEFAULT 60.0,",
     "  auto_check_enabled INTEGER DEFAULT 1,",
     "  imglink_api_key TEXT DEFAULT '',",
+    "  imglink_api_keys TEXT DEFAULT '[]',",
     "  catbox_userhash TEXT DEFAULT '',",
     "  streamtape_login TEXT DEFAULT '',",
     "  streamtape_key TEXT DEFAULT '',",
@@ -941,7 +1014,25 @@ async function runMigrations() {
     "  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE",
     ");",
     "CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);",
-    "CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);"
+    "CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);",
+    "CREATE TABLE IF NOT EXISTS imglink_upload_events (",
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "  account_id TEXT NOT NULL,",
+    "  subject_id INTEGER DEFAULT NULL,",
+    "  item_type TEXT DEFAULT 'image',",
+    "  status TEXT DEFAULT 'ok',",
+    "  cooldown_until_ms INTEGER DEFAULT 0,",
+    "  created_at_ms INTEGER NOT NULL,",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_imglink_events_lookup ON imglink_upload_events(account_id, status, created_at_ms);",
+    "CREATE TABLE IF NOT EXISTS imglink_asset_accounts (",
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "  asset_url TEXT UNIQUE NOT NULL,",
+    "  external_id TEXT DEFAULT '',",
+    "  account_id TEXT NOT NULL,",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP",
+    ");"
   ].join('\n');
 
   try {
@@ -967,7 +1058,10 @@ async function runMigrations() {
       ['user_id', 'INTEGER DEFAULT NULL'],
       ['embedding', "TEXT DEFAULT ''"],
       ['uniqueness_score', 'REAL DEFAULT 100.0'],
-      ['view_count', 'INTEGER DEFAULT 0']
+      ['view_count', 'INTEGER DEFAULT 0'],
+      ['imglink_account_id', "TEXT DEFAULT ''"],
+      ['imglink_folder_name', "TEXT DEFAULT ''"],
+      ['imglink_album_id', "TEXT DEFAULT ''"]
     ]);
     await sqliteRun('CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id)');
 
@@ -989,12 +1083,14 @@ async function runMigrations() {
       ['streamtape_url', "TEXT DEFAULT ''"],
       ['local_path', "TEXT DEFAULT ''"],
       ['streamtape_status', "TEXT DEFAULT ''"],
-      ['catbox_status', "TEXT DEFAULT ''"]
+      ['catbox_status', "TEXT DEFAULT ''"],
+      ['imglink_account_id', "TEXT DEFAULT ''"]
     ]);
     await sqliteRun('CREATE INDEX IF NOT EXISTS idx_media_user ON media(user_id)');
 
     await ensureSqliteColumns('ai_settings', [
       ['imglink_api_key', "TEXT DEFAULT ''"],
+      ['imglink_api_keys', "TEXT DEFAULT '[]'"],
       ['catbox_userhash', "TEXT DEFAULT ''"],
       ['streamtape_login', "TEXT DEFAULT ''"],
       ['streamtape_key', "TEXT DEFAULT ''"],
@@ -1021,6 +1117,37 @@ async function runMigrations() {
         config.CATBOX_USERHASH || ''
       ]
     );
+
+    // Backfill imglink_api_keys & pin legacy SQLite subjects to primary ImgLink account
+    try {
+      const sqliteAiRow = await sqliteGet('SELECT imglink_api_key, imglink_api_keys FROM ai_settings WHERE id = 1');
+      if (sqliteAiRow) {
+        let parsedAccounts = normalizeImgLinkAccounts(sqliteAiRow.imglink_api_keys, '');
+        if (parsedAccounts.length === 0) {
+          const legacyKey = (sqliteAiRow.imglink_api_key || config.IMGLINK_API_KEY || '').trim();
+          parsedAccounts = normalizeImgLinkAccounts(config.IMGLINK_API_KEYS || '', legacyKey);
+          if (parsedAccounts.length > 0) {
+            const primaryKey = getPrimaryImgLinkApiKey(parsedAccounts) || legacyKey;
+            await sqliteRun(
+              'UPDATE ai_settings SET imglink_api_keys = ?, imglink_api_key = ? WHERE id = 1',
+              [JSON.stringify(parsedAccounts), primaryKey]
+            );
+          }
+        }
+        if (parsedAccounts.length > 0) {
+          const defaultAcctId = parsedAccounts[0].id || PRIMARY_IMGLINK_ACCOUNT_ID;
+          await sqliteRun(
+            `UPDATE subjects SET
+              imglink_account_id = CASE WHEN imglink_account_id = '' OR imglink_account_id IS NULL THEN ? ELSE imglink_account_id END,
+              imglink_folder_name = CASE WHEN imglink_folder_name = '' OR imglink_folder_name IS NULL THEN name ELSE imglink_folder_name END
+             WHERE imglink_account_id = '' OR imglink_account_id IS NULL OR imglink_folder_name = '' OR imglink_folder_name IS NULL`,
+            [defaultAcctId]
+          );
+        }
+      }
+    } catch (sqliteBackfillErr) {
+      console.warn('[SQLite Legacy ImgLink Backfill notice]:', sqliteBackfillErr.message);
+    }
 
     await ensureSqliteColumns('ui_settings', [
       ['app_name', "TEXT DEFAULT 'MediaShare'"],

@@ -3788,6 +3788,210 @@ showView = function(viewName) {
 };
 
 // ─── AI Configuration & Intelligence ───────────────────
+let imglinkAccountsState = [];
+let imglinkPoolStatsMap = {};
+let imglinkKeyVisibleMap = {};
+
+function syncImgLinkRowsFromDOM() {
+  const rows = document.querySelectorAll('#imglink-accounts-list .imglink-account-row');
+  if (!rows || rows.length === 0) return;
+  rows.forEach((row) => {
+    const idx = parseInt(row.dataset.index, 10);
+    if (Number.isNaN(idx) || !imglinkAccountsState[idx]) return;
+    const labelInput = row.querySelector('.imglink-label-input');
+    const keyInput = row.querySelector('.imglink-key-input');
+    if (labelInput) imglinkAccountsState[idx].label = labelInput.value.trim() || `Account ${idx + 1}`;
+    if (keyInput) {
+      imglinkAccountsState[idx].api_key = keyInput.value.trim();
+      imglinkAccountsState[idx].has_key = Boolean(imglinkAccountsState[idx].api_key);
+    }
+  });
+}
+
+function renderImgLinkAccountsList() {
+  const container = $('#imglink-accounts-list');
+  const summaryEl = $('#imglink-pool-summary');
+  if (!container) return;
+
+  if (!Array.isArray(imglinkAccountsState) || imglinkAccountsState.length === 0) {
+    imglinkAccountsState = [{ id: 'acct_1', label: 'Account 1 (Primary)', api_key: '', enabled: true }];
+  }
+
+  let activeCount = 0;
+  const html = imglinkAccountsState.map((acc, idx) => {
+    const poolStat = imglinkPoolStatsMap[acc.id] || {};
+    const hasKey = Boolean((acc.api_key && acc.api_key.trim()) || poolStat.has_key);
+    const enabled = acc.enabled !== false;
+    if (enabled && hasKey) activeCount += 1;
+
+    const used = Number(poolStat.used_last_hour || 0);
+    const safeLimit = Number(poolStat.safe_limit || 85);
+    const hardLimit = Number(poolStat.hourly_limit || 100);
+    const pct = Math.min(100, Math.round((used / Math.max(1, safeLimit)) * 100));
+    const fillClass = used >= safeLimit ? 'full' : (used >= Math.floor(safeLimit * 0.8) ? 'warn' : '');
+    const subjectCount = Number(poolStat.subject_count || 0);
+    const identity = acc.account_identity || poolStat.account_identity || '';
+    const cooldownUntil = poolStat.cooldown_until_ms && poolStat.cooldown_until_ms > Date.now()
+      ? new Date(poolStat.cooldown_until_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '';
+    const isVisible = Boolean(imglinkKeyVisibleMap[acc.id]);
+    const canRemove = imglinkAccountsState.length > 1;
+
+    return `
+      <div class="imglink-account-row ${enabled ? '' : 'is-disabled'}" data-index="${idx}" data-account-id="${escapeHtml(acc.id || '')}">
+        <div class="imglink-row-top">
+          <div class="imglink-row-label-wrap">
+            <input type="text" class="form-input imglink-label-input" value="${escapeHtml(acc.label || `Account ${idx + 1}`)}" placeholder="Account label">
+            <span class="imglink-meta-pill" title="Profiles pinned to this account">${subjectCount} profile${subjectCount === 1 ? '' : 's'}</span>
+            ${identity ? `<span class="imglink-meta-pill identity" title="Detected ImgLink account">${escapeHtml(identity)}</span>` : ''}
+          </div>
+          <div class="imglink-row-controls">
+            <button type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" class="imglink-switch-btn ${enabled ? '' : 'off'}" onclick="toggleImgLinkAccount(${idx})" title="${enabled ? 'Active for new profiles (click to disable new assignments)' : 'Disabled for new profiles (pinned profiles still upload & delete)'}">
+              <span class="imglink-switch-dot"></span>
+              <span>${enabled ? 'Active' : 'Disabled'}</span>
+            </button>
+            ${canRemove ? `<button type="button" class="btn btn-ghost btn-sm" style="color: #ef4444;" onclick="removeImgLinkAccount(${idx})" title="Remove API key row">Remove</button>` : ''}
+          </div>
+        </div>
+        <div class="imglink-row-inputs">
+          <input type="${isVisible ? 'text' : 'password'}" class="form-input imglink-key-input" value="${escapeHtml(acc.api_key || '')}" placeholder="Enter ImgLink API Key for ${escapeHtml(acc.label || `Account ${idx + 1}`)}">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="toggleImgLinkRowKeyVisibility(${idx})">${isVisible ? 'Hide' : 'Show'}</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-test-imglink-${idx}" onclick="testImgLinkAccountRow(${idx})">Test</button>
+          <span class="test-result-indicator" id="test-imglink-result-${idx}"></span>
+        </div>
+        <div class="imglink-row-footer">
+          <div class="imglink-quota-wrap">
+            <span>Last 1h: <strong>${used} / ${safeLimit}</strong> safe (${hardLimit} max)</span>
+            <div class="imglink-quota-bar"><div class="imglink-quota-fill ${fillClass}" style="width: ${pct}%;"></div></div>
+          </div>
+          <div>
+            ${cooldownUntil ? `<span style="color: #f59e0b; font-weight: 600;">429 Cooldown until ${escapeHtml(cooldownUntil)}</span>` : (enabled ? 'Accepting new profiles' : 'Paused for new profiles (pinned uploads active)')}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  container.innerHTML = html;
+  if (summaryEl) {
+    summaryEl.textContent = activeCount > 0
+      ? `${activeCount} active account${activeCount === 1 ? '' : 's'} • ${activeCount * 85}/hr safe capacity (${activeCount * 100}/hr max)`
+      : 'No active ImgLink accounts configured';
+  }
+}
+
+function addImgLinkAccountRow() {
+  syncImgLinkRowsFromDOM();
+  let nextNum = imglinkAccountsState.length + 1;
+  const existingIds = new Set(imglinkAccountsState.map(a => a.id));
+  while (existingIds.has(`acct_${nextNum}`)) {
+    nextNum += 1;
+  }
+  imglinkAccountsState.push({
+    id: `acct_${nextNum}`,
+    label: `Account ${nextNum}`,
+    api_key: '',
+    enabled: true
+  });
+  renderImgLinkAccountsList();
+  const list = $('#imglink-accounts-list');
+  const lastInput = list?.querySelector('.imglink-account-row:last-child .imglink-key-input');
+  if (lastInput) lastInput.focus();
+}
+
+function toggleImgLinkAccount(idx) {
+  syncImgLinkRowsFromDOM();
+  if (!imglinkAccountsState[idx]) return;
+  imglinkAccountsState[idx].enabled = imglinkAccountsState[idx].enabled === false;
+  renderImgLinkAccountsList();
+}
+
+function removeImgLinkAccount(idx) {
+  syncImgLinkRowsFromDOM();
+  if (imglinkAccountsState.length <= 1) {
+    showToast('Keep at least one ImgLink account slot (you can clear its key or toggle Disabled).', 'warning');
+    return;
+  }
+  const acc = imglinkAccountsState[idx];
+  const stat = acc ? imglinkPoolStatsMap[acc.id] : null;
+  const subjectCount = Number(stat?.subject_count || 0);
+  if (subjectCount > 0) {
+    const ok = confirm(
+      `${subjectCount} profile(s) are currently pinned to "${acc.label || acc.id}". Removing this API key will block further uploads and remote CDN deletions for those profiles. Prefer toggling Disabled instead.\n\nRemove anyway?`
+    );
+    if (!ok) return;
+  }
+  imglinkAccountsState.splice(idx, 1);
+  renderImgLinkAccountsList();
+}
+
+function toggleImgLinkRowKeyVisibility(idx) {
+  syncImgLinkRowsFromDOM();
+  const acc = imglinkAccountsState[idx];
+  if (!acc) return;
+  imglinkKeyVisibleMap[acc.id] = !imglinkKeyVisibleMap[acc.id];
+  renderImgLinkAccountsList();
+}
+
+async function testImgLinkAccountRow(idx) {
+  syncImgLinkRowsFromDOM();
+  const acc = imglinkAccountsState[idx];
+  if (!acc) return;
+  const btn = $(`#btn-test-imglink-${idx}`);
+  const indicator = $(`#test-imglink-result-${idx}`);
+  if (btn) btn.disabled = true;
+  if (indicator) {
+    indicator.className = 'test-result-indicator';
+    indicator.style.display = 'inline-block';
+    indicator.textContent = 'Testing...';
+  }
+  try {
+    const res = await api('/api/admin/ai/test-imglink', {
+      method: 'POST',
+      body: JSON.stringify({ account_id: acc.id, api_key: acc.api_key || '' })
+    });
+    if (res.success) {
+      if (res.account_identity) {
+        acc.account_identity = res.account_identity;
+      }
+      if (indicator) {
+        indicator.className = 'test-result-indicator success';
+        indicator.textContent = '✓ ' + (res.account_identity ? `OK (${res.account_identity})` : 'Connected');
+      }
+      showToast(res.message || 'Connected to ImgLink!', 'success');
+      if (res.account_identity) renderImgLinkAccountsList();
+    } else {
+      if (indicator) {
+        indicator.className = 'test-result-indicator error';
+        indicator.textContent = '✗ ' + (res.error || 'Failed');
+      }
+      showToast(res.error || 'Connection failed', 'error');
+    }
+  } catch (err) {
+    if (indicator) {
+      indicator.className = 'test-result-indicator error';
+      indicator.textContent = '✗ ' + err.message;
+    }
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshImgLinkPoolStatus() {
+  try {
+    const res = await api('/api/admin/imglink/pool-status');
+    const nextMap = {};
+    for (const acc of (res.accounts || [])) {
+      nextMap[acc.id] = acc;
+    }
+    imglinkPoolStatsMap = nextMap;
+    renderImgLinkAccountsList();
+  } catch (err) {
+    console.warn('Could not refresh ImgLink pool status:', err);
+  }
+}
+
 async function loadAISettings() {
   try {
     const res = await api('/api/admin/ai/settings');
@@ -3846,8 +4050,26 @@ async function loadAISettings() {
     if ($('#storage-provider')) $('#storage-provider').value = s.storage_provider || 'cloud';
     if ($('#streamtape-login')) $('#streamtape-login').value = s.streamtape_login || '';
     if ($('#streamtape-key')) $('#streamtape-key').value = s.streamtape_key || '';
-    if ($('#imglink-api-key')) $('#imglink-api-key').value = s.imglink_api_key || '';
     if ($('#catbox-userhash')) $('#catbox-userhash').value = s.catbox_userhash || '';
+
+    if (Array.isArray(s.imglink_api_keys) && s.imglink_api_keys.length > 0) {
+      imglinkAccountsState = s.imglink_api_keys.map((a, idx) => ({
+        id: a.id || `acct_${idx + 1}`,
+        label: a.label || (idx === 0 ? 'Account 1 (Primary)' : `Account ${idx + 1}`),
+        api_key: a.api_key || '',
+        enabled: a.enabled !== false,
+        account_identity: a.account_identity || ''
+      }));
+    } else {
+      imglinkAccountsState = [{
+        id: 'acct_1',
+        label: 'Account 1 (Primary)',
+        api_key: s.imglink_api_key || '',
+        enabled: true
+      }];
+    }
+    renderImgLinkAccountsList();
+    refreshImgLinkPoolStatus();
 
     if ($('#database-provider')) $('#database-provider').value = s.database_provider || 'sqlite';
     if ($('#supabase-connection-string')) $('#supabase-connection-string').value = s.supabase_connection_string || '';
@@ -3864,6 +4086,18 @@ async function saveAISettings() {
     saveBtn.innerHTML = `Saving...`;
   }
 
+  syncImgLinkRowsFromDOM();
+  const validAccounts = imglinkAccountsState
+    .filter(a => a && a.api_key && a.api_key.trim().length > 0)
+    .map((a, idx) => ({
+      id: a.id || `acct_${idx + 1}`,
+      label: a.label || (idx === 0 ? 'Account 1 (Primary)' : `Account ${idx + 1}`),
+      api_key: a.api_key.trim(),
+      enabled: a.enabled !== false,
+      account_identity: a.account_identity || ''
+    }));
+  const primaryAccount = validAccounts.find(a => a.enabled) || validAccounts[0] || null;
+
   const payload = {
     llm_endpoint: $('#llm-endpoint')?.value?.trim(),
     llm_api_key: $('#llm-api-key')?.value?.trim(),
@@ -3877,7 +4111,8 @@ async function saveAISettings() {
     storage_provider: $('#storage-provider')?.value || 'cloud',
     streamtape_login: $('#streamtape-login')?.value?.trim() || '',
     streamtape_key: $('#streamtape-key')?.value?.trim() || '',
-    imglink_api_key: $('#imglink-api-key')?.value?.trim() || '',
+    imglink_api_key: primaryAccount ? primaryAccount.api_key : '',
+    imglink_api_keys: validAccounts,
     catbox_userhash: $('#catbox-userhash')?.value?.trim() || '',
     database_provider: $('#database-provider')?.value || 'sqlite',
     supabase_connection_string: $('#supabase-connection-string')?.value?.trim() || ''
@@ -3889,6 +4124,19 @@ async function saveAISettings() {
       body: JSON.stringify(payload)
     });
     if (res.success) {
+      if (Array.isArray(res.settings?.imglink_api_keys) && res.settings.imglink_api_keys.length > 0) {
+        imglinkAccountsState = res.settings.imglink_api_keys.map((a, idx) => ({
+          id: a.id || `acct_${idx + 1}`,
+          label: a.label || (idx === 0 ? 'Account 1 (Primary)' : `Account ${idx + 1}`),
+          api_key: a.api_key || '',
+          enabled: a.enabled !== false,
+          account_identity: a.account_identity || ''
+        }));
+      }
+      await refreshImgLinkPoolStatus();
+      if (typeof loadSchedulerPairSettings === 'function') {
+        loadSchedulerPairSettings();
+      }
       showToast('Configuration saved successfully!', 'success');
     }
   } catch (err) {
@@ -4064,7 +4312,10 @@ async function loadSchedulerPairSettings() {
       if (rules.storage_provider !== 'cloud') {
         box.innerHTML = `<strong style="color: #38bdf8;">Local Storage Mode:</strong> Cloud rate limits inactive; scheduler uploads directly to local server disk.`;
       } else if (rules.authenticated_ready) {
-        box.innerHTML = `<strong style="color: #10b981;">✓ Authenticated Cloud Ready:</strong> ImgLink, Streamtape &amp; Catbox keys configured (anonymous uploads disabled; 100/hr ImgLink limit).`;
+        const acctCount = Number(rules.imglink?.account_count || 1);
+        const totalSafe = Number(rules.imglink?.total_safe_limit || (acctCount * 85));
+        const totalMax = Number(rules.imglink?.total_hourly_limit || (acctCount * 100));
+        box.innerHTML = `<strong style="color: #10b981;">✓ Authenticated Cloud Ready:</strong> ${acctCount} ImgLink account${acctCount === 1 ? '' : 's'} (${totalSafe}/hr safe, ${totalMax}/hr max), Streamtape &amp; Catbox keys configured (anonymous uploads disabled).`;
       } else {
         const missing = (rules.missing_credentials || []).join(', ');
         box.innerHTML = `<strong style="color: #ef4444;">⚠ Missing Authenticated Cloud Keys:</strong> ${missing}. Anonymous uploads are disabled, so the scheduler will hold until these keys are saved.`;
@@ -4222,43 +4473,8 @@ async function testFaceConnection() {
   }
 }
 
-async function testImgLinkConnection() {
-  const btn = $('#btn-test-imglink');
-  const indicator = $('#test-storage-result');
-  const apiKey = $('#imglink-api-key')?.value?.trim();
-
-  if (btn) btn.disabled = true;
-  if (indicator) {
-    indicator.className = 'test-result-indicator';
-    indicator.style.display = 'inline-block';
-    indicator.textContent = 'Testing ImgLink...';
-  }
-
-  try {
-    const res = await api('/api/admin/ai/test-imglink', {
-      method: 'POST',
-      body: JSON.stringify({ api_key: apiKey })
-    });
-    if (indicator) {
-      if (res.success) {
-        indicator.className = 'test-result-indicator success';
-        indicator.textContent = '✓ ' + (res.message || 'Connected to ImgLink!');
-        showToast(res.message, 'success');
-      } else {
-        indicator.className = 'test-result-indicator error';
-        indicator.textContent = '✗ ' + (res.error || 'Connection failed');
-        showToast(res.error, 'error');
-      }
-    }
-  } catch (err) {
-    if (indicator) {
-      indicator.className = 'test-result-indicator error';
-      indicator.textContent = '✗ ' + err.message;
-      showToast(err.message, 'error');
-    }
-  } finally {
-    if (btn) btn.disabled = false;
-  }
+async function testImgLinkConnection(index = 0) {
+  return testImgLinkAccountRow(index);
 }
 
 async function testCatboxConnection() {
@@ -6012,6 +6228,12 @@ window.togglePasswordVisibility = togglePasswordVisibility;
 window.testLLMConnection = testLLMConnection;
 window.testFaceConnection = testFaceConnection;
 window.testImgLinkConnection = testImgLinkConnection;
+window.addImgLinkAccountRow = addImgLinkAccountRow;
+window.toggleImgLinkAccount = toggleImgLinkAccount;
+window.removeImgLinkAccount = removeImgLinkAccount;
+window.toggleImgLinkRowKeyVisibility = toggleImgLinkRowKeyVisibility;
+window.testImgLinkAccountRow = testImgLinkAccountRow;
+window.refreshImgLinkPoolStatus = refreshImgLinkPoolStatus;
 window.testCatboxConnection = testCatboxConnection;
 window.testSupabaseConnection = testSupabaseConnection;
 window.syncSupabaseSchema = syncSupabaseSchema;

@@ -980,7 +980,10 @@ router.get('/subjects/following', userAuth, asyncHandler(async (req, res) => {
 // USER AVATAR & DASHBOARD MANAGEMENT ENDPOINTS
 // ============================================
 
-function parseAvatarUpload(req, folderName = null) {
+function parseAvatarUpload(req, folderName = null, options = {}) {
+  const returnDetails = Boolean(options.returnDetails);
+  const resolveValue = (url, accountId = '') => (returnDetails ? { url, imglink_account_id: accountId || '' } : url);
+
   return new Promise((resolve, reject) => {
     const Busboy = require('busboy');
     const path = require('path');
@@ -1032,19 +1035,46 @@ function parseAvatarUpload(req, folderName = null) {
             const settings = await aiService.getAISettings();
             if (settings.storage_provider === 'cloud') {
               try {
-                const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName, 3);
+                const cloudResult = await cloudStorage.uploadImageToImgLink(
+                  jpgBuffer,
+                  jpgFilename,
+                  jpgMime,
+                  options.customApiKey || null,
+                  folderName,
+                  3,
+                  {
+                    accountId: options.accountId || null,
+                    subjectId: options.subjectId || null,
+                    itemType: options.itemType || 'avatar',
+                    recordAssetAccount: options.recordAssetAccount !== false,
+                    preferredAccountId: options.preferredAccountId || null,
+                  }
+                );
                 if (cloudResult && cloudResult.url) {
-                  return resolveFile(cloudResult.url);
+                  return resolveFile(resolveValue(
+                    cloudResult.url,
+                    cloudResult.imglink_account_id || options.accountId || ''
+                  ));
                 }
                 throw new Error('ImgLink did not return an image URL');
               } catch (cloudErr) {
                 console.error('[User Avatar Upload] ImgLink upload failed after 3 retries:', cloudErr.message);
                 logSystemError('upload', `User avatar upload failed on ImgLink after 3 retries: ${cloudErr.message}`, { filename, error: cloudErr.message }, req.originalUrl || '/api/user/avatar');
-                return rejectFile(new Error(`Avatar upload failed on ImgLink after 3 retries: ${cloudErr.message}`));
+                const errOut = new Error(`Avatar upload failed on ImgLink after 3 retries: ${cloudErr.message}`);
+                if (cloudErr.isRateLimit || cloudErr.statusCode === 429) {
+                  errOut.statusCode = 429;
+                  errOut.isRateLimit = true;
+                } else if (cloudErr.statusCode) {
+                  errOut.statusCode = cloudErr.statusCode;
+                }
+                if (cloudErr.imglink_account_id || options.accountId) {
+                  errOut.imglink_account_id = cloudErr.imglink_account_id || options.accountId;
+                }
+                return rejectFile(errOut);
               }
             } else {
               const result = await processImage(jpgBuffer, 'avatar', jpgFilename);
-              return resolveFile(result.url);
+              return resolveFile(resolveValue(result.url, ''));
             }
           } catch (err) {
             rejectFile(err);
@@ -1067,11 +1097,11 @@ function parseAvatarUpload(req, folderName = null) {
         if (filePromises.length === 0) {
           return reject(new Error('No avatar file provided'));
         }
-        const urls = await Promise.all(filePromises);
-        if (!urls[0]) {
+        const results = await Promise.all(filePromises);
+        if (!results[0]) {
           return reject(new Error('No avatar file provided'));
         }
-        resolve(urls[0]);
+        resolve(results[0]);
       } catch (err) {
         reject(err);
       }
@@ -1084,7 +1114,7 @@ function parseAvatarUpload(req, folderName = null) {
   });
 }
 
-function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
+function parseUserMediaUpload(req, subjectId, userId, folderName = null, imglinkCtx = null) {
   const { processImage, isValidImageType, isValidVideoType, generateFilename, convertToJpg } = require('../utils/upload');
   const Busboy = require('busboy');
   const path = require('path');
@@ -1138,6 +1168,7 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
             let thumbUrl = '';
             let storageProvider = 'local';
             let externalId = '';
+            let imglinkAccountId = '';
             let fileSize = buffer.length;
 
             const settings = await aiService.getAISettings();
@@ -1155,19 +1186,36 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
 
               if (useCloud) {
                 try {
-                  // Cloud image upload: ImgLink.cc only with 3 retries, no fallback
-                  const cloudResult = await cloudStorage.uploadImageToImgLink(jpgBuffer, jpgFilename, jpgMime, null, folderName, 3);
+                  // Cloud image upload: ImgLink.cc pinned to profile's account & locked folder
+                  const cloudResult = await cloudStorage.uploadImageToImgLink(
+                    jpgBuffer,
+                    jpgFilename,
+                    jpgMime,
+                    imglinkCtx?.apiKey || null,
+                    imglinkCtx?.folderName || folderName,
+                    3,
+                    {
+                      accountId: imglinkCtx?.accountId || null,
+                      subjectId,
+                      itemType: 'media',
+                      recordAssetAccount: false
+                    }
+                  );
                   originalUrl = cloudResult.url;
                   thumbUrl = cloudResult.thumb_url;
                   externalId = cloudResult.id || '';
                   storageProvider = 'imglink';
+                  imglinkAccountId = cloudResult.imglink_account_id || imglinkCtx?.accountId || '';
                 } catch (cloudErr) {
                   const errMsg = `Image upload failed for "${filename}" on ImgLink after 3 retries: ${cloudErr.message}`;
                   console.error(`[User Media Upload] ${errMsg}`);
                   logSystemError('upload', errMsg, { filename, error: cloudErr.message }, `/api/user/my-subjects/${subjectId}/media`);
                   files.push({
                     error: errMsg,
-                    filename
+                    filename,
+                    isRateLimit: Boolean(cloudErr.isRateLimit || cloudErr.statusCode === 429),
+                    statusCode: cloudErr.statusCode || 400,
+                    imglink_account_id: cloudErr.imglink_account_id || imglinkCtx?.accountId || ''
                   });
                   fileCount++;
                   resolveFile();
@@ -1182,7 +1230,17 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
               }
             } else {
               if (useCloud) {
-                const dualRes = await cloudStorage.uploadVideoDual(buffer, filename, mimeType || 'video/mp4', folderName);
+                const dualRes = await cloudStorage.uploadVideoDual(
+                  buffer,
+                  filename,
+                  mimeType || 'video/mp4',
+                  imglinkCtx?.folderName || folderName,
+                  {
+                    imglinkAccountId: imglinkCtx?.accountId || null,
+                    imglinkFolderName: imglinkCtx?.folderName || folderName,
+                    subjectId
+                  }
+                );
                 originalUrl = dualRes.original_url;
                 backupUrl = dualRes.catbox_status === 'ready' ? dualRes.backup_url : '';
                 streamtapeId = dualRes.streamtape_id;
@@ -1191,6 +1249,7 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
                 thumbUrl = dualRes.thumb_url;
                 storageProvider = dualRes.storage_provider;
                 externalId = streamtapeId || catboxId || '';
+                imglinkAccountId = dualRes.thumb_url ? (dualRes.imglink_account_id || imglinkCtx?.accountId || '') : '';
                 fileSize = dualRes.file_size || buffer.length;
                 streamtapeStatus = dualRes.streamtape_status;
                 catboxStatus = dualRes.catbox_status;
@@ -1246,9 +1305,9 @@ function parseUserMediaUpload(req, subjectId, userId, folderName = null) {
             const sortOrder = (maxOrder?.max_order || 0) + 1 + fileCount;
 
             const result = await dbRun(
-              `INSERT INTO media (subject_id, user_id, type, original_url, backup_url, streamtape_id, catbox_id, streamtape_url, thumb_url, caption, sort_order, storage_provider, external_id, file_size, local_path, streamtape_status, catbox_status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-              [subjectId, userId, type, originalUrl, backupUrl, streamtapeId, catboxId, streamtapeUrl, thumbUrl, fieldCaption, sortOrder, storageProvider, externalId, fileSize, localPath || '', streamtapeStatus || '', catboxStatus || '']
+              `INSERT INTO media (subject_id, user_id, type, original_url, backup_url, streamtape_id, catbox_id, streamtape_url, thumb_url, caption, sort_order, storage_provider, external_id, imglink_account_id, file_size, local_path, streamtape_status, catbox_status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+              [subjectId, userId, type, originalUrl, backupUrl, streamtapeId, catboxId, streamtapeUrl, thumbUrl, fieldCaption, sortOrder, storageProvider, externalId, imglinkAccountId, fileSize, localPath || '', streamtapeStatus || '', catboxStatus || '']
             );
 
             const media = await dbGet('SELECT * FROM media WHERE id = ?', [result.lastID]);
@@ -1298,7 +1357,11 @@ async function generateUniqueSubjectSlug(name) {
 // POST /api/user/avatar & /api/user/me/avatar - Upload user avatar
 router.post(['/avatar', '/me/avatar'], userAuth, asyncHandler(async (req, res) => {
   const current = await dbGet('SELECT avatar_url FROM users WHERE id = ?', [req.user.id]);
-  const avatarUrl = await parseAvatarUpload(req, 'Avatars');
+  const uploadRes = await parseAvatarUpload(req, 'Avatars', {
+    returnDetails: true,
+    recordAssetAccount: true
+  });
+  const avatarUrl = uploadRes.url;
   if (current && current.avatar_url && current.avatar_url !== avatarUrl) {
     await cloudStorage.deleteAvatar(current.avatar_url).catch(err => {
       console.warn(`[User Avatar] Error deleting old avatar ${current.avatar_url}:`, err.message);
@@ -1306,7 +1369,7 @@ router.post(['/avatar', '/me/avatar'], userAuth, asyncHandler(async (req, res) =
   }
   await dbRun('UPDATE users SET avatar_url = ? WHERE id = ?', [avatarUrl, req.user.id]);
   const user = await getUserById(req.user.id);
-  res.json({ success: true, avatar_url: avatarUrl, user });
+  res.json({ success: true, avatar_url: avatarUrl, imglink_account_id: uploadRes.imglink_account_id || '', user });
 }));
 
 // DELETE /api/user/avatar - Remove user avatar
@@ -1336,18 +1399,31 @@ router.post('/subjects', userAuth, asyncHandler(async (req, res) => {
   const { name, bio, avatar_url, country, age } = validation.data;
   const slug = await generateUniqueSubjectSlug(name);
 
+  // Pin this profile permanently to one ImgLink account and lock its folder name
+  const avatarAccountId = avatar_url ? await cloudStorage.lookupImgLinkAssetAccount(avatar_url) : '';
+  const assignedAccount = await cloudStorage.selectImgLinkAccountForNewProfile(avatarAccountId || null);
+  const pinnedAccountId = assignedAccount?.id || avatarAccountId || '';
+
   const result = await dbRun(
-    `INSERT INTO subjects (slug, name, bio, avatar_url, country, age, user_id, is_active, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, datetime('now'), datetime('now'))`,
-    [slug, name, bio || '', avatar_url || '', country || '', age || null, req.user.id]
+    `INSERT INTO subjects (slug, name, bio, avatar_url, country, age, user_id, is_active, imglink_account_id, imglink_folder_name, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, datetime('now'), datetime('now'))`,
+    [slug, name, bio || '', avatar_url || '', country || '', age || null, req.user.id, pinnedAccountId, name]
   );
 
   const subject = await dbGet('SELECT * FROM subjects WHERE id = ?', [result.lastID]);
 
-  // Pre-create folder on ImgLink for this profile if cloud storage is configured
-  cloudStorage.createImgLinkAlbum(name).catch(e => {
-    console.warn('[User Create Subject] ImgLink album pre-create:', e.message);
-  });
+  // Pre-create folder on ImgLink for this profile on its pinned account if cloud storage is configured
+  if (assignedAccount?.api_key) {
+    cloudStorage.createImgLinkAlbum(name, '', assignedAccount.api_key, pinnedAccountId || null)
+      .then((albumRes) => {
+        if (albumRes && albumRes.id) {
+          return dbRun('UPDATE subjects SET imglink_album_id = ? WHERE id = ?', [String(albumRes.id), result.lastID]);
+        }
+      })
+      .catch(e => {
+        console.warn('[User Create Subject] ImgLink album pre-create:', e.message);
+      });
+  }
 
   // Calculate uniqueness score for new subject avatar
   if (avatar_url) {
@@ -1427,6 +1503,10 @@ router.patch('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
   if (name !== undefined) {
     updates.push('name = ?');
     values.push(name);
+    if (!subject.imglink_folder_name) {
+      updates.push('imglink_folder_name = ?');
+      values.push(name);
+    }
   }
   if (bio !== undefined) {
     updates.push('bio = ?');
@@ -1434,7 +1514,10 @@ router.patch('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
   }
   if (avatar_url !== undefined) {
     if (subject.avatar_url && subject.avatar_url !== avatar_url) {
-      await cloudStorage.deleteAvatar(subject.avatar_url).catch(err => {
+      await cloudStorage.deleteAvatar(subject.avatar_url, {
+        accountId: subject.imglink_account_id || null,
+        subjectId: subject.id
+      }).catch(err => {
         console.warn(`[User Subject PATCH] Error deleting old avatar ${subject.avatar_url}:`, err.message);
       });
       updates.push('embedding = NULL', 'duplicate_match_percent = NULL', 'duplicate_match_subject_id = NULL');
@@ -1484,7 +1567,10 @@ router.delete('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
 
   // 2. Delete avatar if remote or local
   if (subject.avatar_url) {
-    await cloudStorage.deleteAvatar(subject.avatar_url);
+    await cloudStorage.deleteAvatar(subject.avatar_url, {
+      accountId: subject.imglink_account_id || null,
+      subjectId: subject.id
+    });
   }
 
   await dbRun('DELETE FROM face_matches WHERE subject_id = ? OR matched_subject_id = ?', [id, id]).catch(() => {});
@@ -1501,19 +1587,65 @@ router.post('/my-subjects/:id/avatar', userAuth, asyncHandler(async (req, res) =
     return res.status(404).json({ error: 'Profile not found or access denied' });
   }
 
-  const avatarUrl = await parseAvatarUpload(req, subject.name);
+  const settings = await aiService.getAISettings();
+  let ctx = null;
+  if (settings.storage_provider === 'cloud') {
+    try {
+      ctx = await cloudStorage.resolveImgLinkContextForSubject(subject);
+    } catch (ctxErr) {
+      return res.status(ctxErr.statusCode || 400).json({
+        error: ctxErr.message,
+        imglink_account_id: ctxErr.imglink_account_id || subject.imglink_account_id || ''
+      });
+    }
+  }
+
+  let uploadRes;
+  try {
+    uploadRes = await parseAvatarUpload(req, ctx?.folderName || subject.imglink_folder_name || subject.name, {
+      accountId: ctx?.accountId || subject.imglink_account_id || null,
+      customApiKey: ctx?.apiKey || null,
+      subjectId: subject.id,
+      itemType: 'avatar',
+      recordAssetAccount: true,
+      returnDetails: true
+    });
+  } catch (uploadErr) {
+    const status = uploadErr.statusCode || (uploadErr.isRateLimit ? 429 : 400);
+    return res.status(status).json({
+      error: uploadErr.message || 'Avatar upload failed',
+      rate_limited: Boolean(uploadErr.isRateLimit || status === 429),
+      imglink_account_id: uploadErr.imglink_account_id || ctx?.accountId || subject.imglink_account_id || ''
+    });
+  }
+
+  const avatarUrl = uploadRes.url;
+  const resolvedAccountId = uploadRes.imglink_account_id || ctx?.accountId || subject.imglink_account_id || '';
+  const lockedFolder = subject.imglink_folder_name || ctx?.folderName || subject.name || '';
+
   if (subject.avatar_url && subject.avatar_url !== avatarUrl) {
-    await cloudStorage.deleteAvatar(subject.avatar_url).catch(err => {
+    await cloudStorage.deleteAvatar(subject.avatar_url, {
+      accountId: subject.imglink_account_id || null,
+      subjectId: subject.id
+    }).catch(err => {
       console.warn(`[User Subject Avatar] Error deleting old avatar ${subject.avatar_url}:`, err.message);
     });
   }
   await dbRun(
-    "UPDATE subjects SET avatar_url = ?, embedding = NULL, duplicate_match_percent = NULL, duplicate_match_subject_id = NULL, updated_at = datetime('now') WHERE id = ?",
-    [avatarUrl, id]
+    `UPDATE subjects
+     SET avatar_url = ?,
+         imglink_account_id = CASE WHEN COALESCE(imglink_account_id, '') = '' THEN ? ELSE imglink_account_id END,
+         imglink_folder_name = CASE WHEN COALESCE(imglink_folder_name, '') = '' THEN ? ELSE imglink_folder_name END,
+         embedding = NULL,
+         duplicate_match_percent = NULL,
+         duplicate_match_subject_id = NULL,
+         updated_at = datetime('now')
+     WHERE id = ?`,
+    [avatarUrl, resolvedAccountId, lockedFolder, id]
   );
   aiWorker.queueAvatarDuplicationCheck(id);
 
-  res.json({ success: true, avatar_url: avatarUrl });
+  res.json({ success: true, avatar_url: avatarUrl, imglink_account_id: resolvedAccountId });
 }));
 
 // GET /api/user/my-subjects/:id/media - Get all media for user profile
@@ -1544,7 +1676,32 @@ router.post('/my-subjects/:id/media', userAuth, asyncHandler(async (req, res) =>
     return res.status(404).json({ error: 'Profile not found or access denied' });
   }
 
-  const files = await parseUserMediaUpload(req, id, req.user.id, subject.name);
+  const settings = await aiService.getAISettings();
+  let imglinkCtx = null;
+  if (settings.storage_provider === 'cloud') {
+    try {
+      imglinkCtx = await cloudStorage.resolveImgLinkContextForSubject(subject);
+      if (imglinkCtx && imglinkCtx.accountId && !subject.imglink_account_id) {
+        await dbRun(
+          `UPDATE subjects
+           SET imglink_account_id = ?,
+               imglink_folder_name = CASE WHEN COALESCE(imglink_folder_name, '') = '' THEN ? ELSE imglink_folder_name END
+           WHERE id = ?`,
+          [imglinkCtx.accountId, imglinkCtx.folderName, id]
+        );
+        subject.imglink_account_id = imglinkCtx.accountId;
+        if (!subject.imglink_folder_name) subject.imglink_folder_name = imglinkCtx.folderName;
+      }
+    } catch (ctxErr) {
+      return res.status(ctxErr.statusCode || 400).json({
+        success: false,
+        error: ctxErr.message,
+        imglink_account_id: ctxErr.imglink_account_id || subject.imglink_account_id || ''
+      });
+    }
+  }
+
+  const files = await parseUserMediaUpload(req, id, req.user.id, imglinkCtx?.folderName || subject.imglink_folder_name || subject.name, imglinkCtx);
   const successes = files.filter(f => f.success && f.media?.id);
   const errors = files.filter(f => f.error);
   const mediaIds = successes.map(f => f.media.id);
@@ -1553,9 +1710,13 @@ router.post('/my-subjects/:id/media', userAuth, asyncHandler(async (req, res) =>
   }
 
   if (successes.length === 0 && errors.length > 0) {
-    return res.status(400).json({
+    const isRateLimited = errors.some(e => e.isRateLimit || e.statusCode === 429);
+    const errAccountId = errors.find(e => e.imglink_account_id)?.imglink_account_id || imglinkCtx?.accountId || subject.imglink_account_id || '';
+    return res.status(isRateLimited ? 429 : 400).json({
       success: false,
       error: errors[0].error,
+      rate_limited: isRateLimited,
+      imglink_account_id: errAccountId,
       errors,
       files
     });
@@ -1566,6 +1727,7 @@ router.post('/my-subjects/:id/media', userAuth, asyncHandler(async (req, res) =>
     files,
     uploaded: successes.map(f => ({ ...f.media, warning: f.warning })),
     warnings: successes.filter(f => f.warning).map(f => f.warning),
+    imglink_account_id: imglinkCtx?.accountId || subject.imglink_account_id || '',
     errors
   });
 }));

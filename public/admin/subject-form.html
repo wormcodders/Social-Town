@@ -1576,6 +1576,26 @@
               </label>
             </div>
 
+            <!-- ImgLink Account & Folder Pinning -->
+            <div class="form-group" id="imglink-pinning-section" style="background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 18px;">
+              <div id="imglink-account-select-wrap">
+                <label class="form-label" for="imglink-account-select">ImgLink Storage Account</label>
+                <select id="imglink-account-select" class="form-input">
+                  <option value="">Auto (Least Used Available Account — Recommended)</option>
+                </select>
+                <p class="form-hint" style="margin-top: 6px;">Once created, this profile is permanently pinned to one ImgLink account &amp; folder so all photos, avatars, and video posters stay together.</p>
+              </div>
+              <div id="imglink-pinned-info" style="display: none; font-size: 0.9rem; line-height: 1.6;">
+                <div style="font-weight: 600; margin-bottom: 4px;">ImgLink Storage Binding (Locked)</div>
+                <div style="color: var(--text-muted);">
+                  Account: <strong id="pinned-account-display" style="color: var(--text);">—</strong>
+                  &nbsp;&bull;&nbsp;
+                  Folder: <code id="pinned-folder-display" style="background: rgba(255,255,255,0.08); padding: 2px 6px; border-radius: 4px;">—</code>
+                </div>
+                <p class="form-hint" style="margin-top: 4px;">All avatars, photos, and video posters for this profile remain pinned to this account and folder even if renamed.</p>
+              </div>
+            </div>
+
             <div class="form-actions">
               <button type="submit" class="btn btn-primary">Save Changes</button>
               <button type="button" class="btn btn-secondary" onclick="window.location.href='/admin/'">Cancel</button>
@@ -1722,11 +1742,55 @@
       });
     });
 
+    let imglinkAccountsCache = [];
+
+    async function loadImgLinkPoolForSubjectForm() {
+      try {
+        const res = await api('/api/admin/imglink/pool-status');
+        imglinkAccountsCache = Array.isArray(res.accounts) ? res.accounts : [];
+        const select = document.getElementById('imglink-account-select');
+        if (select) {
+          const prevVal = select.value;
+          const opts = ['<option value="">Auto (Least Used Available Account — Recommended)</option>'];
+          for (const acc of imglinkAccountsCache) {
+            if (!acc.has_key) continue;
+            const statusText = acc.enabled ? `${acc.used_last_hour}/${acc.safe_limit} used` : 'Disabled for new';
+            const disabledAttr = acc.enabled ? '' : 'disabled';
+            opts.push(`<option value="${escapeHtml(acc.id)}" ${disabledAttr}>${escapeHtml(acc.label || acc.id)} (${statusText}, ${acc.subject_count || 0} profiles)</option>`);
+          }
+          select.innerHTML = opts.join('');
+          if (prevVal) select.value = prevVal;
+        }
+      } catch (err) {
+        console.warn('Could not load ImgLink pool options:', err);
+      }
+    }
+
+    function showPinnedImgLinkBinding(subject) {
+      const selectWrap = document.getElementById('imglink-account-select-wrap');
+      const pinnedInfo = document.getElementById('imglink-pinned-info');
+      const acctEl = document.getElementById('pinned-account-display');
+      const folderEl = document.getElementById('pinned-folder-display');
+      if (!pinnedInfo || !subject) return;
+
+      if (selectWrap) selectWrap.style.display = 'none';
+      pinnedInfo.style.display = 'block';
+
+      const accId = subject.imglink_account_id || '';
+      const matched = imglinkAccountsCache.find(a => a.id === accId);
+      const acctText = matched
+        ? `${matched.label} (${matched.id})${matched.enabled ? '' : ' [Disabled for new]'}`
+        : (accId ? `Account (${accId})` : 'Default Primary Account');
+      if (acctEl) acctEl.textContent = acctText;
+      if (folderEl) folderEl.textContent = subject.imglink_folder_name || subject.name || '—';
+    }
+
     // Load subject data
     async function loadSubject() {
       if (!formState.subjectId) return;
       
       try {
+        await loadImgLinkPoolForSubjectForm();
         const data = await api(`/api/admin/subjects/${formState.subjectId}`);
         const subject = data.subject;
         
@@ -1737,6 +1801,7 @@
         document.getElementById('age').value = subject.age || '';
         document.getElementById('is-featured').checked = subject.is_featured;
         document.getElementById('is-active').checked = subject.is_active;
+        showPinnedImgLinkBinding(subject);
         
         if (subject.avatar_url) {
           const preview = document.getElementById('avatar-preview');
@@ -1913,6 +1978,10 @@
     document.getElementById('subject-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       
+      const selectedAccountId = !formState.subjectId
+        ? (document.getElementById('imglink-account-select')?.value || '').trim()
+        : '';
+
       const data = {
         name: document.getElementById('name').value,
         bio: document.getElementById('bio').value,
@@ -1920,7 +1989,8 @@
         country: document.getElementById('country').value || '',
         age: document.getElementById('age').value ? parseInt(document.getElementById('age').value, 10) : null,
         is_featured: document.getElementById('is-featured').checked,
-        is_active: document.getElementById('is-active').checked
+        is_active: document.getElementById('is-active').checked,
+        ...(!formState.subjectId && selectedAccountId ? { imglink_account_id: selectedAccountId } : {})
       };
       
       try {
@@ -1941,6 +2011,10 @@
           // Enable media tab after creating new subject
           document.querySelector('.tab[data-tab="media"]').disabled = false;
           document.querySelector('.tab[data-tab="media"]').style.opacity = '1';
+        }
+
+        if (result.subject) {
+          showPinnedImgLinkBinding(result.subject);
         }
         
         showToast('Subject saved successfully!', 'success');
@@ -2136,9 +2210,13 @@
         formData.append('avatar', blob, 'avatar.jpg');
 
         const token = (typeof state !== 'undefined' && state?.user?.token) || localStorage.getItem('admin_token') || localStorage.getItem('token');
+        const accountSelect = !formState.subjectId ? document.getElementById('imglink-account-select') : null;
+        const preferredAccountId = accountSelect ? (accountSelect.value || '').trim() : '';
         const endpoint = formState.subjectId 
           ? `/api/admin/subjects/${formState.subjectId}/avatar` 
-          : '/api/admin/upload-avatar';
+          : (preferredAccountId
+              ? `/api/admin/upload-avatar?account_id=${encodeURIComponent(preferredAccountId)}`
+              : '/api/admin/upload-avatar');
 
         const headers = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -2158,6 +2236,9 @@
 
         const data = await res.json();
         if (data.avatar_url) {
+          if (!formState.subjectId && data.imglink_account_id && accountSelect) {
+            accountSelect.value = data.imglink_account_id;
+          }
           if (previousStandaloneAvatar && previousStandaloneAvatar !== data.avatar_url) {
             api('/api/admin/delete-avatar', {
               method: 'POST',
@@ -3092,6 +3173,7 @@
     if (formState.subjectId) {
       loadSubject();
     } else {
+      loadImgLinkPoolForSubjectForm();
       document.querySelector('.tab[data-tab="media"]').disabled = true;
       document.querySelector('.tab[data-tab="media"]').style.opacity = '0.5';
     }

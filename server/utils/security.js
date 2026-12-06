@@ -301,6 +301,8 @@ const createSubjectSchema = z.object({
     z.null()
   ]).optional(),
   is_featured: z.boolean().optional(),
+  is_active: z.union([z.boolean(), z.number()]).optional(),
+  imglink_account_id: z.union([z.string().trim().max(100), z.literal(''), z.null()]).optional(),
 });
 
 /**

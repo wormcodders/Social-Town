@@ -5,17 +5,31 @@
 const https = require('https');
 const http = require('http');
 const path = require('path');
-const { dbGet } = require('../db');
+const { dbGet, dbAll, dbRun } = require('../db');
+const {
+  DEFAULT_IMGLINK_HOURLY_LIMIT,
+  DEFAULT_IMGLINK_SAFE_LIMIT,
+  PRIMARY_IMGLINK_ACCOUNT_ID,
+  resolveEffectiveImgLinkAccounts,
+  getPrimaryImgLinkApiKey
+} = require('./imglinkAccounts');
 
 /**
  * Helper to fetch storage settings from the database
  */
 async function getStorageSettings() {
+  const envFallback = {
+    IMGLINK_API_KEY: process.env.IMGLINK_API_KEY || '',
+    IMGLINK_API_KEYS: process.env.IMGLINK_API_KEYS || ''
+  };
   try {
-    const row = await dbGet('SELECT imglink_api_key, catbox_userhash, streamtape_login, streamtape_key, storage_provider FROM ai_settings WHERE id = 1');
+    const row = await dbGet('SELECT imglink_api_key, imglink_api_keys, catbox_userhash, streamtape_login, streamtape_key, storage_provider FROM ai_settings WHERE id = 1');
     if (row) {
+      const accounts = resolveEffectiveImgLinkAccounts(row, envFallback);
+      const primaryKey = getPrimaryImgLinkApiKey(accounts) || row.imglink_api_key || process.env.IMGLINK_API_KEY || '';
       return {
-        imglink_api_key: row.imglink_api_key || process.env.IMGLINK_API_KEY || '',
+        imglink_api_key: primaryKey,
+        imglink_api_keys: accounts,
         catbox_userhash: row.catbox_userhash || process.env.CATBOX_USERHASH || '',
         streamtape_login: row.streamtape_login || process.env.STREAMTAPE_LOGIN || '',
         streamtape_key: row.streamtape_key || process.env.STREAMTAPE_KEY || '',
@@ -25,12 +39,306 @@ async function getStorageSettings() {
   } catch (err) {
     // If columns don't exist yet, return safe defaults
   }
+  const defaultAccounts = resolveEffectiveImgLinkAccounts(null, envFallback);
   return {
-    imglink_api_key: process.env.IMGLINK_API_KEY || '',
+    imglink_api_key: getPrimaryImgLinkApiKey(defaultAccounts),
+    imglink_api_keys: defaultAccounts,
     catbox_userhash: process.env.CATBOX_USERHASH || '',
     streamtape_login: process.env.STREAMTAPE_LOGIN || '',
     streamtape_key: process.env.STREAMTAPE_KEY || '',
     storage_provider: process.env.STORAGE_PROVIDER || 'cloud'
+  };
+}
+
+/**
+ * Retrieve all configured ImgLink account entries [{ id, label, api_key, enabled }]
+ */
+async function getImgLinkAccounts() {
+  const settings = await getStorageSettings();
+  return Array.isArray(settings.imglink_api_keys) ? settings.imglink_api_keys : [];
+}
+
+/**
+ * Record an ImgLink upload or rate-limit event for per-account sliding-window tracking.
+ */
+async function recordImgLinkEvent({ accountId, subjectId = null, itemType = 'image', status = 'ok', cooldownMs = 0 } = {}) {
+  if (!accountId) return;
+  const nowMs = Date.now();
+  const cooldownUntilMs = status === 'rate_limited' && cooldownMs > 0 ? nowMs + cooldownMs : 0;
+  try {
+    if (status === 'ok') {
+      await dbRun(
+        "DELETE FROM imglink_upload_events WHERE account_id = ? AND status = 'rate_limited'",
+        [accountId]
+      ).catch(() => {});
+    }
+    await dbRun(
+      `INSERT INTO imglink_upload_events (account_id, subject_id, item_type, status, cooldown_until_ms, created_at_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
+      [accountId, subjectId, itemType, status, cooldownUntilMs, nowMs]
+    );
+    const cutoffMs = nowMs - 60 * 60 * 1000;
+    await dbRun(
+      'DELETE FROM imglink_upload_events WHERE created_at_ms < ? AND cooldown_until_ms <= ?',
+      [cutoffMs, nowMs]
+    ).catch(() => {});
+  } catch (err) {
+    console.warn('[recordImgLinkEvent] Notice:', err.message);
+  }
+}
+
+/**
+ * Persist standalone ImgLink asset URL -> account_id mapping (for pre-save avatars, user avatars, UI icons).
+ */
+async function recordImgLinkAssetAccount(assetUrl, accountId, externalId = '') {
+  if (!assetUrl || !accountId) return;
+  try {
+    const existing = await dbGet('SELECT id FROM imglink_asset_accounts WHERE asset_url = ?', [assetUrl]);
+    if (existing) {
+      await dbRun(
+        'UPDATE imglink_asset_accounts SET account_id = ?, external_id = ? WHERE id = ?',
+        [accountId, externalId || '', existing.id]
+      );
+    } else {
+      await dbRun(
+        "INSERT INTO imglink_asset_accounts (asset_url, external_id, account_id, created_at) VALUES (?, ?, ?, datetime('now'))",
+        [assetUrl, externalId || '', accountId]
+      );
+    }
+  } catch (err) {
+    console.warn('[recordImgLinkAssetAccount] Notice:', err.message);
+  }
+}
+
+async function lookupImgLinkAssetAccount(assetUrl) {
+  if (!assetUrl) return '';
+  try {
+    const row = await dbGet('SELECT account_id FROM imglink_asset_accounts WHERE asset_url = ?', [assetUrl]);
+    return row?.account_id || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Compute per-account 1-hour sliding-window quota and pinned subject counts.
+ */
+async function getImgLinkPoolStatus(includeSecrets = false) {
+  const accounts = await getImgLinkAccounts();
+  const nowMs = Date.now();
+  const windowStartMs = nowMs - 60 * 60 * 1000;
+
+  let events = [];
+  let subjectCounts = [];
+  try {
+    await dbRun(
+      'DELETE FROM imglink_upload_events WHERE created_at_ms < ? AND cooldown_until_ms <= ?',
+      [windowStartMs, nowMs]
+    ).catch(() => {});
+    events = await dbAll(
+      `SELECT account_id, status, cooldown_until_ms, created_at_ms
+       FROM imglink_upload_events
+       WHERE created_at_ms >= ? OR cooldown_until_ms > ?
+       ORDER BY created_at_ms ASC`,
+      [windowStartMs, nowMs]
+    );
+  } catch (_) {
+    events = [];
+  }
+
+  try {
+    subjectCounts = await dbAll(
+      "SELECT imglink_account_id, COUNT(*) as cnt FROM subjects WHERE imglink_account_id != '' AND imglink_account_id IS NOT NULL GROUP BY imglink_account_id"
+    );
+  } catch (_) {
+    subjectCounts = [];
+  }
+
+  const subjectCountMap = new Map();
+  for (const row of subjectCounts || []) {
+    subjectCountMap.set(row.imglink_account_id, Number(row.cnt || 0));
+  }
+
+  return accounts.map((acct) => {
+    const okEvents = (events || []).filter(
+      e => e.account_id === acct.id && e.status === 'ok' && Number(e.created_at_ms) >= windowStartMs
+    );
+    const cooldownMax = (events || [])
+      .filter(e => e.account_id === acct.id && Number(e.cooldown_until_ms) > nowMs)
+      .reduce((max, e) => Math.max(max, Number(e.cooldown_until_ms)), 0);
+
+    const usedLastHour = okEvents.length;
+    const oldestMs = okEvents.length > 0 ? Number(okEvents[0].created_at_ms) : null;
+    const nextReplenishAt = oldestMs ? new Date(oldestMs + 60 * 60 * 1000).toISOString() : null;
+    const cooldownUntil = cooldownMax > nowMs ? new Date(cooldownMax).toISOString() : null;
+    const remainingSafe = cooldownUntil ? 0 : Math.max(0, DEFAULT_IMGLINK_SAFE_LIMIT - usedLastHour);
+
+    return {
+      id: acct.id,
+      label: acct.label,
+      enabled: Boolean(acct.enabled && acct.api_key),
+      has_key: Boolean(acct.api_key),
+      ...(acct.account_identity ? { account_identity: acct.account_identity } : {}),
+      ...(includeSecrets ? { api_key: acct.api_key } : {}),
+      hourly_limit: DEFAULT_IMGLINK_HOURLY_LIMIT,
+      safe_limit: DEFAULT_IMGLINK_SAFE_LIMIT,
+      used_last_hour: usedLastHour,
+      remaining_safe: remainingSafe,
+      next_replenish_at: nextReplenishAt,
+      cooldown_until: cooldownUntil,
+      cooldown_until_ms: cooldownMax,
+      subject_count: subjectCountMap.get(acct.id) || 0
+    };
+  });
+}
+
+/**
+ * Select the best enabled ImgLink account for a newly created profile/upload:
+ * - Honors preferredAccountId if explicitly provided and enabled
+ * - Skips accounts in 429 cooldown or exhausted when healthy alternatives exist
+ * - Picks the account with the most remaining safe 1h quota (tie-broken by fewest pinned profiles)
+ */
+async function selectImgLinkAccountForNewProfile(preferredAccountId = null) {
+  const pool = await getImgLinkPoolStatus(true);
+  const enabledPool = pool.filter(a => a.enabled && a.api_key);
+  if (enabledPool.length === 0) return null;
+
+  if (preferredAccountId) {
+    const match = enabledPool.find(a => a.id === preferredAccountId);
+    if (match) return match;
+  }
+
+  const ranked = [...enabledPool].sort((a, b) => {
+    const aCooling = a.cooldown_until_ms > Date.now() ? 1 : 0;
+    const bCooling = b.cooldown_until_ms > Date.now() ? 1 : 0;
+    if (aCooling !== bCooling) return aCooling - bCooling;
+
+    const aHasSafe = a.remaining_safe > 0 ? 0 : 1;
+    const bHasSafe = b.remaining_safe > 0 ? 0 : 1;
+    if (aHasSafe !== bHasSafe) return aHasSafe - bHasSafe;
+
+    if (a.used_last_hour !== b.used_last_hour) {
+      return a.used_last_hour - b.used_last_hour;
+    }
+    if (a.subject_count !== b.subject_count) {
+      return a.subject_count - b.subject_count;
+    }
+    return 0;
+  });
+
+  return ranked[0];
+}
+
+/**
+ * Resolve (and permanently pin if not yet pinned) the exact ImgLink account + folder for a subject.
+ * Guarantees all images, avatars, and video posters for a profile stay in one ImgLink account & folder.
+ */
+async function resolveImgLinkContextForSubject(subjectOrId, options = {}) {
+  let subject = typeof subjectOrId === 'object' && subjectOrId !== null
+    ? subjectOrId
+    : null;
+  const subjectId = subject ? subject.id : subjectOrId;
+
+  if (subjectId && (!subject || subject.imglink_account_id === undefined || subject.imglink_folder_name === undefined)) {
+    const fresh = await dbGet(
+      'SELECT id, name, imglink_account_id, imglink_folder_name, imglink_album_id FROM subjects WHERE id = ?',
+      [subjectId]
+    );
+    if (fresh) subject = fresh;
+  }
+
+  if (!subject) {
+    const err = new Error('Subject not found for ImgLink upload');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const accounts = await getImgLinkAccounts();
+  let pinnedAccountId = (subject.imglink_account_id || '').trim();
+  let folderName = (subject.imglink_folder_name || subject.name || '').trim();
+  let albumId = (subject.imglink_album_id || '').trim();
+
+  if (pinnedAccountId) {
+    const bound = accounts.find(a => a.id === pinnedAccountId);
+    if (!bound || !bound.api_key) {
+      const err = new Error(
+        `Pinned ImgLink account "${pinnedAccountId}" is missing or removed. Restore its API key in AI & Cloud Configuration to upload to "${folderName || subject.name}" without splitting the profile across accounts.`
+      );
+      err.statusCode = 400;
+      err.imglink_account_id = pinnedAccountId;
+      throw err;
+    }
+    if (subject.id && !subject.imglink_folder_name && folderName) {
+      await dbRun(
+        "UPDATE subjects SET imglink_folder_name = ? WHERE id = ? AND (imglink_folder_name = '' OR imglink_folder_name IS NULL)",
+        [folderName, subject.id]
+      ).catch(() => {});
+    }
+    return {
+      accountId: bound.id,
+      accountLabel: bound.label,
+      apiKey: bound.api_key,
+      folderName,
+      albumId
+    };
+  }
+
+  // Legacy or directly-inserted subject without imglink_account_id yet
+  let chosen = null;
+  if (subject.id) {
+    const existingMedia = await dbGet(
+      "SELECT id FROM media WHERE subject_id = ? AND (storage_provider = 'imglink' OR original_url LIKE '%imglink.cc%' OR thumb_url LIKE '%imglink.cc%') LIMIT 1",
+      [subject.id]
+    ).catch(() => null);
+    if (existingMedia) {
+      chosen = accounts.find(a => a.id === PRIMARY_IMGLINK_ACCOUNT_ID && a.api_key) || accounts.find(a => a.api_key) || null;
+    }
+  }
+  if (!chosen) {
+    chosen = await selectImgLinkAccountForNewProfile(options.preferredAccountId || null);
+  }
+  if (!chosen || !chosen.api_key) {
+    const err = new Error('ImgLink API Key is required. Anonymous uploads are disabled.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (subject.id) {
+    await dbRun(
+      `UPDATE subjects SET
+        imglink_account_id = CASE WHEN imglink_account_id = '' OR imglink_account_id IS NULL THEN ? ELSE imglink_account_id END,
+        imglink_folder_name = CASE WHEN imglink_folder_name = '' OR imglink_folder_name IS NULL THEN ? ELSE imglink_folder_name END
+       WHERE id = ?`,
+      [chosen.id, folderName, subject.id]
+    ).catch(() => {});
+
+    const verified = await dbGet(
+      'SELECT imglink_account_id, imglink_folder_name, imglink_album_id FROM subjects WHERE id = ?',
+      [subject.id]
+    ).catch(() => null);
+    if (verified && verified.imglink_account_id) {
+      pinnedAccountId = verified.imglink_account_id;
+      folderName = (verified.imglink_folder_name || folderName).trim();
+      albumId = (verified.imglink_album_id || albumId).trim();
+      const verifiedAcct = accounts.find(a => a.id === pinnedAccountId);
+      if (verifiedAcct && verifiedAcct.api_key) {
+        return {
+          accountId: verifiedAcct.id,
+          accountLabel: verifiedAcct.label,
+          apiKey: verifiedAcct.api_key,
+          folderName,
+          albumId
+        };
+      }
+    }
+  }
+
+  return {
+    accountId: chosen.id,
+    accountLabel: chosen.label,
+    apiKey: chosen.api_key,
+    folderName,
+    albumId
   };
 }
 
@@ -51,7 +359,9 @@ async function getStreamtapeSettings() {
 async function getCloudAuthReadiness() {
   const settings = await getStorageSettings();
   const storageProvider = (settings.storage_provider || 'cloud').trim();
-  const hasImgLink = Boolean((settings.imglink_api_key || '').trim());
+  const accounts = Array.isArray(settings.imglink_api_keys) ? settings.imglink_api_keys : [];
+  const enabledAccounts = accounts.filter(a => a && a.enabled && a.api_key);
+  const hasImgLink = enabledAccounts.length > 0 || Boolean((settings.imglink_api_key || '').trim());
   const hasStreamtape = Boolean((settings.streamtape_login || '').trim() && (settings.streamtape_key || '').trim());
   const hasCatbox = Boolean((settings.catbox_userhash || '').trim());
 
@@ -70,6 +380,8 @@ async function getCloudAuthReadiness() {
       streamtape: hasStreamtape,
       catbox: hasCatbox
     },
+    imglink_account_count: accounts.length,
+    imglink_active_count: enabledAccounts.length,
     missing_credentials
   };
 }
@@ -83,11 +395,39 @@ async function getCloudAuthReadiness() {
  * @param {string} [customApiKey] - Optional API key override
  * @param {string} [folder] - Target folder/album name on ImgLink (auto-created on first use)
  * @param {number} [maxRetries=3] - Number of retries on failure before throwing error
- * @returns {Promise<{success: boolean, url: string, thumb_url: string, id: string, viewer_url: string}>}
+ * @param {object} [options] - Optional account/subject routing context { accountId, subjectId, itemType, recordAssetAccount }
+ * @returns {Promise<{success: boolean, url: string, thumb_url: string, id: string, viewer_url: string, imglink_account_id?: string}>}
  */
-async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = 'image/jpeg', customApiKey = null, folder = null, maxRetries = 3) {
-  const settings = await getStorageSettings();
-  const apiKey = (customApiKey !== null ? customApiKey : settings.imglink_api_key || '').trim();
+async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = 'image/jpeg', customApiKey = null, folder = null, maxRetries = 3, options = {}) {
+  const accounts = await getImgLinkAccounts();
+  let apiKey = '';
+  let accountId = options?.accountId || '';
+  let effectiveFolder = folder;
+
+  if (customApiKey !== null) {
+    apiKey = String(customApiKey || '').trim();
+    if (!accountId && apiKey) {
+      accountId = accounts.find(a => a.api_key === apiKey)?.id || '';
+    }
+  } else if (options?.subjectId) {
+    const ctx = await resolveImgLinkContextForSubject(options.subjectId, options);
+    apiKey = ctx.apiKey;
+    accountId = ctx.accountId;
+    if (!effectiveFolder && ctx.folderName) effectiveFolder = ctx.folderName;
+  } else if (accountId) {
+    const found = accounts.find(a => a.id === accountId && a.api_key);
+    if (!found) {
+      const err = new Error(`ImgLink account "${accountId}" is not configured or was removed.`);
+      err.statusCode = 400;
+      err.imglink_account_id = accountId;
+      throw err;
+    }
+    apiKey = found.api_key;
+  } else {
+    const chosen = await selectImgLinkAccountForNewProfile(options?.preferredAccountId || null);
+    apiKey = chosen?.api_key || '';
+    accountId = chosen?.id || '';
+  }
 
   if (!apiKey) {
     const err = new Error('ImgLink API Key is required. Anonymous uploads are disabled.');
@@ -103,9 +443,9 @@ async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = '
     try {
       const formData = new FormData();
       formData.append('file', new Blob([buffer], { type: mimetype }), filename);
-      if (folder && folder.trim()) {
-        formData.append('folder', folder.trim());
-        formData.append('album', folder.trim());
+      if (effectiveFolder && effectiveFolder.trim()) {
+        formData.append('folder', effectiveFolder.trim());
+        formData.append('album', effectiveFolder.trim());
       }
 
       const headers = {
@@ -129,6 +469,7 @@ async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = '
           const rateErr = new Error(`ImgLink API returned 429 Rate Limit Exceeded: ${errDetail}`);
           rateErr.statusCode = 429;
           rateErr.isRateLimit = true;
+          rateErr.imglink_account_id = accountId;
           throw rateErr;
         } else if (response.status === 524) {
           errDetail = 'Cloudflare Origin Timeout 524 (ImgLink origin server timed out)';
@@ -145,6 +486,7 @@ async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = '
             const rateErr = new Error(`ImgLink API rate limit exceeded (${response.status}): ${errDetail}`);
             rateErr.statusCode = 429;
             rateErr.isRateLimit = true;
+            rateErr.imglink_account_id = accountId;
             throw rateErr;
           }
         }
@@ -152,6 +494,17 @@ async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = '
       }
 
       const data = await response.json();
+      if (accountId) {
+        await recordImgLinkEvent({
+          accountId,
+          subjectId: options?.subjectId || null,
+          itemType: options?.itemType || 'image',
+          status: 'ok'
+        });
+        if (options?.recordAssetAccount && data.url) {
+          await recordImgLinkAssetAccount(data.url, accountId, data.id || '');
+        }
+      }
       return {
         success: true,
         id: data.id,
@@ -159,11 +512,23 @@ async function uploadImageToImgLink(buffer, filename = 'image.jpg', mimetype = '
         thumb_url: data.thumbnail || data.url,
         viewer_url: data.viewer || data.url,
         delete_url: data.delete || null,
-        storage_provider: 'imglink'
+        storage_provider: 'imglink',
+        imglink_account_id: accountId,
+        folder: effectiveFolder ? effectiveFolder.trim() : ''
       };
     } catch (err) {
       clearTimeout(timeoutId);
       if (err.isRateLimit || err.statusCode === 429) {
+        if (accountId) {
+          err.imglink_account_id = accountId;
+          await recordImgLinkEvent({
+            accountId,
+            subjectId: options?.subjectId || null,
+            itemType: options?.itemType || 'image',
+            status: 'rate_limited',
+            cooldownMs: 30 * 60 * 1000
+          });
+        }
         throw err; // Do not hammer ImgLink with rapid retries on 429 rate-limit
       }
       const errMsg = err.name === 'AbortError' ? 'Request timed out after 20s' : err.message;
@@ -403,37 +768,73 @@ async function uploadVideoToCatbox(buffer, filename = 'video.mp4', customUserhas
 }
 
 /**
- * Delete an image from ImgLink.cc
+ * Delete an image from ImgLink.cc using the owning account's API key
  */
-async function deleteFromImgLink(imageId, customApiKey = null) {
+async function deleteFromImgLink(imageId, customApiKey = null, options = {}) {
   if (!imageId) return { success: false, error: 'No image ID provided' };
-  const settings = await getStorageSettings();
-  const apiKey = (customApiKey !== null ? customApiKey : settings.imglink_api_key || '').trim();
 
-  if (!apiKey) {
+  const accounts = await getImgLinkAccounts();
+  let candidateKeys = [];
+
+  if (customApiKey !== null) {
+    const trimmed = String(customApiKey || '').trim();
+    if (trimmed) candidateKeys.push(trimmed);
+  } else {
+    let accountId = (options?.accountId || '').trim();
+    if (!accountId && options?.assetUrl) {
+      accountId = await lookupImgLinkAssetAccount(options.assetUrl);
+    }
+    if (!accountId && options?.subjectId) {
+      const subj = await dbGet('SELECT imglink_account_id FROM subjects WHERE id = ?', [options.subjectId]).catch(() => null);
+      accountId = (subj?.imglink_account_id || '').trim();
+    }
+
+    if (accountId) {
+      const match = accounts.find(a => a.id === accountId && a.api_key);
+      if (!match) {
+        return {
+          success: false,
+          error: `ImgLink account "${accountId}" key is missing; cannot delete image remotely from CDN.`
+        };
+      }
+      candidateKeys.push(match.api_key);
+    } else {
+      // Legacy unpinned asset: try all configured account keys (primary first)
+      candidateKeys = accounts.map(a => a.api_key).filter(Boolean);
+    }
+  }
+
+  if (candidateKeys.length === 0) {
     return { 
       success: false, 
       error: 'ImgLink API Key is not configured. An API Key is required by ImgLink to delete images from their CDN (anonymous uploads cannot be deleted via API).' 
     };
   }
 
-  try {
-    const response = await fetch(`https://imglink.cc/api/v1/image/${imageId}`, {
-      method: 'DELETE',
-      headers: {
-        'X-API-Key': apiKey,
-        'User-Agent': 'MediaShare/1.0'
-      }
-    });
+  let lastError = null;
+  for (const apiKey of candidateKeys) {
+    try {
+      const response = await fetch(`https://imglink.cc/api/v1/image/${imageId}`, {
+        method: 'DELETE',
+        headers: {
+          'X-API-Key': apiKey,
+          'User-Agent': 'MediaShare/1.0'
+        }
+      });
 
-    if (response.ok) {
-      return { success: true };
+      if (response.ok) {
+        if (options?.assetUrl) {
+          await dbRun('DELETE FROM imglink_asset_accounts WHERE asset_url = ?', [options.assetUrl]).catch(() => {});
+        }
+        return { success: true };
+      }
+      const errText = await response.text().catch(() => '');
+      lastError = `ImgLink delete returned ${response.status}: ${errText.slice(0, 200)}`;
+    } catch (err) {
+      lastError = err.message;
     }
-    const errText = await response.text().catch(() => '');
-    return { success: false, error: `ImgLink delete returned ${response.status}: ${errText.slice(0, 200)}` };
-  } catch (err) {
-    return { success: false, error: err.message };
   }
+  return { success: false, error: lastError || 'ImgLink delete failed' };
 }
 
 /**
@@ -510,10 +911,21 @@ async function testImgLinkConnection(apiKey) {
 
     if (resp.ok) {
       const data = await resp.json().catch(() => ({}));
+      const identity =
+        data?.user?.email ||
+        data?.email ||
+        data?.user?.username ||
+        data?.username ||
+        data?.user?.id ||
+        data?.id ||
+        '';
       return {
         success: true,
         mode: 'authenticated',
-        message: 'ImgLink API key verified successfully! Authenticated uploads enabled (100 uploads/hr).',
+        account_identity: identity ? String(identity) : '',
+        message: identity
+          ? `ImgLink API key verified (${identity})! Authenticated uploads enabled (100 uploads/hr).`
+          : 'ImgLink API key verified successfully! Authenticated uploads enabled (100 uploads/hr).',
         details: data
       };
     }
@@ -920,7 +1332,7 @@ function extractStreamtapeId(urlOrId) {
 /**
  * Extract first frame of video buffer and upload poster to ImgLink under profile album
  */
-async function extractAndUploadVideoPoster(buffer, filename, subjectName = '') {
+async function extractAndUploadVideoPoster(buffer, filename, subjectName = '', options = {}) {
   const fs = require('fs');
   const path = require('path');
   const os = require('os');
@@ -939,13 +1351,19 @@ async function extractAndUploadVideoPoster(buffer, filename, subjectName = '') {
     if (frameRes && frameRes.filePath && fs.existsSync(frameRes.filePath)) {
       extractedFramePath = frameRes.filePath;
       const frameBuf = await fs.promises.readFile(frameRes.filePath);
+      const targetFolder = options?.imglinkFolderName || subjectName || '';
       const posterRes = await uploadImageToImgLink(
         frameBuf,
         `poster_${path.basename(frameRes.filePath)}`,
         'image/jpeg',
-        null,
-        subjectName || '',
-        3
+        options?.customApiKey !== undefined ? options.customApiKey : null,
+        targetFolder,
+        3,
+        {
+          accountId: options?.imglinkAccountId || options?.accountId || '',
+          subjectId: options?.subjectId || null,
+          itemType: 'video_thumb'
+        }
       );
       // Clean up the temporary extracted frame from OS temp immediately
       await fs.promises.unlink(extractedFramePath).catch(() => {});
@@ -1011,9 +1429,14 @@ async function extractAndUploadVideoPoster(buffer, filename, subjectName = '') {
  */
 async function uploadVideoDual(buffer, filename = 'video.mp4', mimetype = 'video/mp4', subjectName = '', options = {}) {
   const skipCatbox = Boolean(options && options.skipCatbox);
+  const effectiveFolder = options?.imglinkFolderName || subjectName || '';
   // 1. Poster thumbnail upload to ImgLink (with automatic 3-attempt retry)
   const posterFn = module.exports.extractAndUploadVideoPoster || extractAndUploadVideoPoster;
-  const posterPromise = posterFn(buffer, filename, subjectName).catch(() => '');
+  const posterPromise = posterFn(buffer, filename, effectiveFolder, {
+    imglinkAccountId: options?.imglinkAccountId || '',
+    subjectId: options?.subjectId || null,
+    imglinkFolderName: effectiveFolder
+  }).catch(() => '');
 
   // 2. Concurrently upload to Streamtape (primary) and Catbox (secondary dump), each with 3-attempt retry
   let stError = null;
@@ -1154,7 +1577,11 @@ async function deleteMediaItem(item) {
   if (storage_provider === 'imglink' || (original_url && original_url.includes('imglink.cc'))) {
     const id = external_id || extractImgLinkId(original_url);
     if (id) {
-      const res = await deleteFromImgLink(id).catch(e => ({ success: false, error: e.message }));
+      const res = await deleteFromImgLink(id, null, {
+        accountId: item.imglink_account_id || '',
+        subjectId: item.subject_id || null,
+        assetUrl: original_url
+      }).catch(e => ({ success: false, error: e.message }));
       if (res && !res.success) {
         cloud_deleted = false;
         if (!warning) warning = res.error || 'ImgLink API key required for remote deletion';
@@ -1166,7 +1593,11 @@ async function deleteMediaItem(item) {
   if (thumb_url && thumb_url.includes('imglink.cc')) {
     const thumbId = extractImgLinkId(thumb_url);
     if (thumbId && thumbId !== external_id) {
-      await deleteFromImgLink(thumbId).catch(() => {});
+      await deleteFromImgLink(thumbId, null, {
+        accountId: item.imglink_account_id || '',
+        subjectId: item.subject_id || null,
+        assetUrl: thumb_url
+      }).catch(() => {});
     }
   }
 
@@ -1194,13 +1625,17 @@ async function deleteMediaItem(item) {
 /**
  * Delete an avatar from ImgLink or local disk
  */
-async function deleteAvatar(avatarUrl) {
+async function deleteAvatar(avatarUrl, options = {}) {
   if (!avatarUrl || avatarUrl === '/uploads/avatars/default.svg') return { success: true };
   if (avatarUrl.includes('imglink.cc')) {
     const id = extractImgLinkId(avatarUrl);
     if (id) {
       console.log(`[deleteAvatar] Deleting avatar from ImgLink with ID: ${id} (URL: ${avatarUrl})`);
-      const res = await deleteFromImgLink(id).catch(e => {
+      const res = await deleteFromImgLink(id, null, {
+        accountId: options?.accountId || '',
+        subjectId: options?.subjectId || null,
+        assetUrl: avatarUrl
+      }).catch(e => {
         console.warn('[deleteAvatar] ImgLink delete error:', e.message);
         return { success: false, error: e.message };
       });
@@ -1220,12 +1655,21 @@ async function deleteAvatar(avatarUrl) {
  * @param {string} title - Folder / Album title (e.g. subject profile name)
  * @param {string} [description] - Optional description
  * @param {string} [customApiKey] - Optional API key override
+ * @param {string} [accountId] - Optional ImgLink account ID
  * @returns {Promise<{success: boolean, id?: string, title?: string, error?: string}>}
  */
-async function createImgLinkAlbum(title, description = '', customApiKey = null) {
+async function createImgLinkAlbum(title, description = '', customApiKey = null, accountId = null) {
   if (!title || !title.trim()) return { success: false, error: 'Album title required' };
-  const settings = await getStorageSettings();
-  const apiKey = (customApiKey !== null ? customApiKey : settings.imglink_api_key || '').trim();
+  const accounts = await getImgLinkAccounts();
+  let apiKey = '';
+  if (customApiKey !== null) {
+    apiKey = String(customApiKey || '').trim();
+  } else if (accountId) {
+    apiKey = accounts.find(a => a.id === accountId)?.api_key || '';
+  } else {
+    const settings = await getStorageSettings();
+    apiKey = (settings.imglink_api_key || '').trim();
+  }
   if (!apiKey) {
     return { success: false, error: 'ImgLink API key not configured' };
   }
@@ -1261,6 +1705,13 @@ async function createImgLinkAlbum(title, description = '', customApiKey = null) 
 
 module.exports = {
   getStorageSettings,
+  getImgLinkAccounts,
+  getImgLinkPoolStatus,
+  selectImgLinkAccountForNewProfile,
+  resolveImgLinkContextForSubject,
+  recordImgLinkEvent,
+  recordImgLinkAssetAccount,
+  lookupImgLinkAssetAccount,
   getCloudAuthReadiness,
   getStreamtapeSettings,
   uploadImageToImgLink,

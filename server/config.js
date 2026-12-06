@@ -24,6 +24,7 @@ module.exports = {
   // Cloud Storage (Streamtape, ImgLink & Catbox)
   STORAGE_PROVIDER: process.env.STORAGE_PROVIDER || 'cloud',
   IMGLINK_API_KEY: process.env.IMGLINK_API_KEY || '',
+  IMGLINK_API_KEYS: process.env.IMGLINK_API_KEYS || '',
   CATBOX_USERHASH: process.env.CATBOX_USERHASH || '',
   STREAMTAPE_LOGIN: process.env.STREAMTAPE_LOGIN || '',
   STREAMTAPE_KEY: process.env.STREAMTAPE_KEY || '',

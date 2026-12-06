@@ -3,6 +3,11 @@ const path = require('path');
 const { execSync } = require('child_process');
 const config = require('../config');
 const { dbGet, dbRun, dbAll, initSupabase } = require('../db');
+const {
+  normalizeImgLinkAccounts,
+  resolveEffectiveImgLinkAccounts,
+  getPrimaryImgLinkApiKey
+} = require('./imglinkAccounts');
 
 /**
  * Retrieve current AI & Cloud configuration from the database.
@@ -11,10 +16,16 @@ async function getAISettings() {
   const envSupabase = config.SUPABASE_DATABASE_URL || config.DATABASE_URL || '';
   const defaultDbProvider = config.DATABASE_PROVIDER || (envSupabase ? 'supabase' : 'sqlite');
   const defaultStorageProvider = config.STORAGE_PROVIDER || 'cloud';
+  const envFallback = {
+    IMGLINK_API_KEY: config.IMGLINK_API_KEY || '',
+    IMGLINK_API_KEYS: config.IMGLINK_API_KEYS || ''
+  };
 
   try {
     const row = await dbGet('SELECT * FROM ai_settings WHERE id = 1');
     if (row) {
+      const imglinkAccounts = resolveEffectiveImgLinkAccounts(row, envFallback);
+      const primaryImgLinkKey = getPrimaryImgLinkApiKey(imglinkAccounts) || row.imglink_api_key || config.IMGLINK_API_KEY || '';
       return {
         id: row.id || 1,
         llm_endpoint: row.llm_endpoint || config.LLM_ENDPOINT || 'http://localhost:11434/v1',
@@ -26,7 +37,8 @@ async function getAISettings() {
         face_duplicate_threshold: row.face_duplicate_threshold ?? 75.0,
         face_consistency_threshold: row.face_consistency_threshold ?? 60.0,
         auto_check_enabled: row.auto_check_enabled ?? 1,
-        imglink_api_key: row.imglink_api_key || config.IMGLINK_API_KEY || '',
+        imglink_api_key: primaryImgLinkKey,
+        imglink_api_keys: imglinkAccounts,
         catbox_userhash: row.catbox_userhash || config.CATBOX_USERHASH || '',
         streamtape_login: row.streamtape_login || config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
         streamtape_key: row.streamtape_key || config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
@@ -40,6 +52,7 @@ async function getAISettings() {
   }
   
   // Return default settings if none found
+  const defaultAccounts = resolveEffectiveImgLinkAccounts(null, envFallback);
   return {
     id: 1,
     llm_endpoint: config.LLM_ENDPOINT || 'http://localhost:11434/v1',
@@ -51,7 +64,8 @@ async function getAISettings() {
     face_duplicate_threshold: 75.0,
     face_consistency_threshold: 60.0,
     auto_check_enabled: 1,
-    imglink_api_key: config.IMGLINK_API_KEY || '',
+    imglink_api_key: getPrimaryImgLinkApiKey(defaultAccounts),
+    imglink_api_keys: defaultAccounts,
     catbox_userhash: config.CATBOX_USERHASH || '',
     streamtape_login: config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
     streamtape_key: config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
@@ -66,6 +80,33 @@ async function getAISettings() {
  */
 async function updateAISettings(settings) {
   const current = await getAISettings();
+
+  let nextImgLinkAccounts = current.imglink_api_keys || [];
+  let nextPrimaryImgLinkKey = current.imglink_api_key || '';
+
+  if (settings.imglink_api_keys !== undefined) {
+    nextImgLinkAccounts = normalizeImgLinkAccounts(settings.imglink_api_keys, '');
+    nextPrimaryImgLinkKey = getPrimaryImgLinkApiKey(nextImgLinkAccounts);
+  } else if (settings.imglink_api_key !== undefined) {
+    const single = String(settings.imglink_api_key || '').trim();
+    if (!single) {
+      nextImgLinkAccounts = [];
+      nextPrimaryImgLinkKey = '';
+    } else if (nextImgLinkAccounts.length === 0) {
+      nextImgLinkAccounts = normalizeImgLinkAccounts([], single);
+      nextPrimaryImgLinkKey = single;
+    } else {
+      nextImgLinkAccounts = [
+        { ...nextImgLinkAccounts[0], api_key: single, enabled: true },
+        ...nextImgLinkAccounts.slice(1)
+      ];
+      nextImgLinkAccounts = normalizeImgLinkAccounts(nextImgLinkAccounts, '');
+      nextPrimaryImgLinkKey = getPrimaryImgLinkApiKey(nextImgLinkAccounts) || single;
+    }
+  }
+
+  const nextImgLinkKeysJson = JSON.stringify(nextImgLinkAccounts);
+
   const updated = {
     llm_endpoint: settings.llm_endpoint ?? current.llm_endpoint,
     llm_api_key: settings.llm_api_key !== undefined ? settings.llm_api_key : current.llm_api_key,
@@ -76,7 +117,9 @@ async function updateAISettings(settings) {
     face_duplicate_threshold: settings.face_duplicate_threshold ?? current.face_duplicate_threshold,
     face_consistency_threshold: settings.face_consistency_threshold ?? current.face_consistency_threshold,
     auto_check_enabled: settings.auto_check_enabled !== undefined ? (settings.auto_check_enabled ? 1 : 0) : current.auto_check_enabled,
-    imglink_api_key: settings.imglink_api_key !== undefined ? settings.imglink_api_key : current.imglink_api_key,
+    imglink_api_key: nextPrimaryImgLinkKey,
+    imglink_api_keys: nextImgLinkAccounts,
+    imglink_api_keys_json: nextImgLinkKeysJson,
     catbox_userhash: settings.catbox_userhash !== undefined ? settings.catbox_userhash : current.catbox_userhash,
     streamtape_login: settings.streamtape_login !== undefined ? settings.streamtape_login : current.streamtape_login,
     streamtape_key: settings.streamtape_key !== undefined ? settings.streamtape_key : current.streamtape_key,
@@ -97,6 +140,7 @@ async function updateAISettings(settings) {
       face_consistency_threshold = ?,
       auto_check_enabled = ?,
       imglink_api_key = ?,
+      imglink_api_keys = ?,
       catbox_userhash = ?,
       streamtape_login = ?,
       streamtape_key = ?,
@@ -116,6 +160,7 @@ async function updateAISettings(settings) {
       updated.face_consistency_threshold,
       updated.auto_check_enabled,
       updated.imglink_api_key,
+      updated.imglink_api_keys_json,
       updated.catbox_userhash,
       updated.streamtape_login,
       updated.streamtape_key,
@@ -141,6 +186,7 @@ async function updateAISettings(settings) {
           face_consistency_threshold = ?,
           auto_check_enabled = ?,
           imglink_api_key = ?,
+          imglink_api_keys = ?,
           catbox_userhash = ?,
           streamtape_login = ?,
           streamtape_key = ?,
@@ -160,6 +206,7 @@ async function updateAISettings(settings) {
           updated.face_consistency_threshold,
           updated.auto_check_enabled,
           updated.imglink_api_key,
+          updated.imglink_api_keys_json,
           updated.catbox_userhash,
           updated.streamtape_login,
           updated.streamtape_key,

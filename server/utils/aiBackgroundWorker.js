@@ -372,7 +372,7 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
     return;
   }
 
-  const subject = await dbGet('SELECT id, name, avatar_url, embedding FROM subjects WHERE id = ?', [media.subject_id]);
+  const subject = await dbGet('SELECT id, name, avatar_url, embedding, imglink_account_id, imglink_folder_name FROM subjects WHERE id = ?', [media.subject_id]);
   if (!subject || !subject.avatar_url) {
     await dbRun(
       "UPDATE media SET face_match_status = 'no_avatar', face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -431,18 +431,32 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
 
         try {
           let updatedThumbUrl = frameResult.url || '';
+          let posterAccountId = '';
           const cloudStorage = require('./cloudStorage');
           if (isCloud) {
             const frameBuf = await fs.promises.readFile(frameResult.filePath);
             const frameFileName = path.basename(frameResult.filePath);
-            const cloudPoster = await cloudStorage.uploadImageToImgLink(frameBuf, frameFileName, 'image/jpeg');
+            const ctx = await cloudStorage.resolveImgLinkContextForSubject(subject);
+            const cloudPoster = await cloudStorage.uploadImageToImgLink(
+              frameBuf,
+              frameFileName,
+              'image/jpeg',
+              ctx.apiKey,
+              ctx.folderName,
+              3,
+              { accountId: ctx.accountId, subjectId: subject.id, itemType: 'video_thumb' }
+            );
             if (cloudPoster && (cloudPoster.thumb_url || cloudPoster.url)) {
               updatedThumbUrl = cloudPoster.thumb_url || cloudPoster.url;
+              posterAccountId = cloudPoster.imglink_account_id || ctx.accountId || '';
             }
             await fs.promises.unlink(frameResult.filePath).catch(() => {});
           }
           if (updatedThumbUrl) {
-            await dbRun('UPDATE media SET thumb_url = ? WHERE id = ?', [updatedThumbUrl, mediaId]);
+            await dbRun(
+              'UPDATE media SET thumb_url = ?, imglink_account_id = CASE WHEN ? != \'\' THEN ? ELSE imglink_account_id END WHERE id = ?',
+              [updatedThumbUrl, posterAccountId, posterAccountId, mediaId]
+            );
             media.thumb_url = updatedThumbUrl;
             mediaImagePath = updatedThumbUrl;
           }
