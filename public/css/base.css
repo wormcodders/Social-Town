@@ -328,6 +328,67 @@ main {
   100% { background-position: -200% 0; }
 }
 
+/* Circular Avatar Loading Shimmer (matches media tile shimmer animation) */
+@keyframes avatarShimmerPulse {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.avatar-loading-box {
+  position: relative;
+  border-radius: 50%;
+}
+
+.avatar-loading-shimmer {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: linear-gradient(90deg, #111111 0%, #242424 50%, #111111 100%);
+  background-size: 200% 100%;
+  animation: avatarShimmerPulse 1.8s ease-in-out infinite;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.16);
+  font-size: 2.2rem;
+  z-index: 1;
+  transition: opacity 0.35s ease, visibility 0.35s ease;
+  pointer-events: none;
+}
+
+.avatar-loading-shimmer--tight {
+  inset: 0;
+}
+
+.avatar-loading-shimmer--sm {
+  font-size: 1rem;
+}
+
+.avatar-loaded .avatar-loading-shimmer,
+.avatar-loading-shimmer.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.avatar-img-reveal {
+  opacity: 0;
+  transition: opacity 0.35s ease-in-out;
+}
+
+.avatar-img-reveal.loaded {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-loading-shimmer {
+    animation: none;
+  }
+
+  .avatar-img-reveal {
+    transition: none;
+  }
+}
+
 /* Toast Container (Top-Right Floating) */
 #toast-container,
 .toast-container {

@@ -106,6 +106,7 @@ body.instagram-theme {
 }
 
 .ig-avatar-ring {
+  position: relative;
   width: 100%;
   height: 100%;
   border-radius: var(--ig-border-radius-full);
@@ -113,6 +114,10 @@ body.instagram-theme {
   padding: 3px;
   animation: gradient-rotate 3s ease infinite;
   background-size: 300% 300%;
+}
+
+.ig-avatar-ring.is-loading {
+  animation: gradient-rotate 1.6s ease infinite, ig-skeleton-pulse 1.5s ease-in-out infinite;
 }
 
 .ig-avatar-ring.no-stories {
@@ -127,6 +132,8 @@ body.instagram-theme {
 }
 
 .ig-avatar {
+  position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
   border-radius: var(--ig-border-radius-full);
@@ -136,6 +143,8 @@ body.instagram-theme {
 }
 
 .ig-avatar-placeholder {
+  position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
   border-radius: var(--ig-border-radius-full);
@@ -156,6 +165,10 @@ body.instagram-theme {
   
   .ig-avatar-placeholder {
     font-size: 2rem;
+  }
+
+  .ig-avatar-ring .avatar-loading-shimmer {
+    font-size: 1.5rem;
   }
 }
 
@@ -1016,6 +1029,8 @@ body.instagram-theme {
 }
 
 .feed-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
   width: 38px;
   height: 38px;
   border-radius: 50%;
@@ -1024,6 +1039,8 @@ body.instagram-theme {
 }
 
 .feed-author-avatar {
+  position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
   border-radius: 50%;

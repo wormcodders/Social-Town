@@ -200,6 +200,7 @@ class SubjectProfile {
     const avatarEl = document.getElementById('subject-avatar');
     const placeholderEl = document.getElementById('avatar-placeholder');
     const avatarRingEl = document.getElementById('avatar-ring');
+    const avatarShimmerEl = document.getElementById('avatar-shimmer');
     const mediaCountEl = document.getElementById('media-count');
     const followersCountEl = document.getElementById('followers-count');
     const followBtn = document.getElementById('follow-btn');
@@ -229,26 +230,42 @@ class SubjectProfile {
       bioEl.classList.add('hidden');
     }
 
-    // Set avatar
-    if (this.subject.avatar_url) {
-      avatarEl.src = this.subject.avatar_url;
-      avatarEl.alt = this.subject.name;
-      avatarEl.onerror = () => {
+    // Set avatar with shimmer loading transition until image resolves
+    const finishAvatarLoad = (showPlaceholder = false) => {
+      avatarRingEl?.classList.remove('is-loading');
+      avatarRingEl?.classList.add('avatar-loaded');
+      avatarShimmerEl?.classList.add('is-hidden');
+      if (showPlaceholder) {
         avatarEl.classList.add('hidden');
+        avatarEl.classList.remove('loaded');
         placeholderEl.classList.remove('hidden');
-      };
-      avatarEl.classList.remove('hidden');
-      placeholderEl.classList.add('hidden');
-      
+      } else {
+        placeholderEl.classList.add('hidden');
+        avatarEl.classList.remove('hidden');
+        avatarEl.classList.add('loaded');
+      }
+    };
+
+    if (this.subject.avatar_url) {
       if (this.subject.media_count > 0) {
         avatarRingEl.classList.remove('no-stories');
       } else {
         avatarRingEl.classList.add('no-stories');
       }
+
+      avatarEl.classList.remove('hidden', 'loaded');
+      placeholderEl.classList.add('hidden');
+      avatarEl.alt = this.subject.name || '';
+      avatarEl.onload = () => finishAvatarLoad(false);
+      avatarEl.onerror = () => finishAvatarLoad(true);
+      avatarEl.src = this.subject.avatar_url;
+
+      if (avatarEl.complete && avatarEl.naturalWidth > 0) {
+        finishAvatarLoad(false);
+      }
     } else {
-      avatarEl.classList.add('hidden');
-      placeholderEl.classList.remove('hidden');
       avatarRingEl.classList.add('no-stories');
+      finishAvatarLoad(true);
     }
 
     // Set Profile Rank Badge (Sticky at Avatar Circle Edge at Top Right)
@@ -456,6 +473,7 @@ class SubjectProfile {
     cards.forEach(card => {
       if (card.dataset.bound === '1') return;
       card.dataset.bound = '1';
+      window.Auth?.hydrateAvatarShimmers?.(card);
 
       const mediaId = card.dataset.id;
       const mediaWrap = card.querySelector('.feed-media-wrap');
@@ -735,7 +753,8 @@ class SubjectProfile {
         <header class="feed-card-header">
           <div class="feed-author-info">
             <div class="feed-avatar-wrap">
-              <img src="${avatarSrc}" alt="${this.escapeHtml(this.subject.name)}" class="feed-author-avatar" draggable="false" />
+              ${window.Auth?.avatarShimmerMarkup?.({ tight: false, small: true }) || ''}
+              <img src="${avatarSrc}" alt="${this.escapeHtml(this.subject.name)}" class="feed-author-avatar avatar-img-reveal" draggable="false" />
             </div>
             <div class="feed-author-meta">
               <div class="feed-author-name-row">
@@ -1674,6 +1693,17 @@ class SubjectProfile {
   }
 
   showLoading() {
+    const ringEl = document.getElementById('avatar-ring');
+    const shimmerEl = document.getElementById('avatar-shimmer');
+    const avatarEl = document.getElementById('subject-avatar');
+    const placeholderEl = document.getElementById('avatar-placeholder');
+    ringEl?.classList.add('is-loading');
+    ringEl?.classList.remove('avatar-loaded');
+    shimmerEl?.classList.remove('is-hidden');
+    avatarEl?.classList.add('hidden');
+    avatarEl?.classList.remove('loaded');
+    placeholderEl?.classList.add('hidden');
+
     document.getElementById('posts-feed')?.classList.remove('hidden');
     document.getElementById('media-grid')?.classList.add('hidden');
     document.getElementById('empty-state')?.classList.add('hidden');
@@ -1685,6 +1715,14 @@ class SubjectProfile {
   }
 
   showError(message) {
+    const ringEl = document.getElementById('avatar-ring');
+    const shimmerEl = document.getElementById('avatar-shimmer');
+    ringEl?.classList.remove('is-loading');
+    ringEl?.classList.add('no-stories', 'avatar-loaded');
+    shimmerEl?.classList.add('is-hidden');
+    document.getElementById('subject-avatar')?.classList.add('hidden');
+    document.getElementById('avatar-placeholder')?.classList.remove('hidden');
+
     document.getElementById('posts-feed')?.classList.add('hidden');
     document.getElementById('media-grid')?.classList.add('hidden');
     document.getElementById('empty-state')?.classList.add('hidden');

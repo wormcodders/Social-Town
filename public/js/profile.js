@@ -141,11 +141,24 @@
   function renderProfile(user) {
     const hasCustom = user.avatar_url && !user.avatar_url.includes('default.svg') && !user.avatar_url.includes('placeholder-avatar');
     const avatar = hasCustom ? user.avatar_url : Auth.getInitialsAvatar(user.username);
-    elements.profileAvatar.src = avatar;
-    elements.profileAvatar.onerror = function() {
+    const avatarImg = elements.profileAvatar;
+    const shimmer = document.getElementById('profileAvatarShimmer');
+    const revealProfileAvatar = () => {
+      avatarImg.classList.remove('hidden');
+      avatarImg.classList.add('loaded');
+      shimmer?.classList.add('is-hidden');
+    };
+    avatarImg.classList.remove('hidden', 'loaded');
+    avatarImg.onload = revealProfileAvatar;
+    avatarImg.onerror = function() {
       this.onerror = null;
+      this.onload = revealProfileAvatar;
       this.src = Auth.getInitialsAvatar(user.username);
     };
+    avatarImg.src = avatar;
+    if (avatarImg.complete && avatarImg.naturalWidth > 0) {
+      revealProfileAvatar();
+    }
     if (user.display_name) {
       elements.profileUsername.innerHTML = `${escapeHtml(user.display_name)} <span style="font-size: 0.95rem; font-weight: normal; color: var(--text-muted, #94a3b8); margin-left: 6px;">@${escapeHtml(user.username)}</span>`;
     } else {

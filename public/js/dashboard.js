@@ -616,8 +616,9 @@ const Dashboard = {
     return `
       <article class="universal-profile-card" data-id="${subject.id}" data-slug="${subject.slug}" title="Click to view ${displayName}'s profile">
         <div class="profile-card-top">
-          <div class="profile-card-avatar-wrap">
-            <img src="${avatar}" alt="${displayName}" class="profile-card-avatar" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(subject.name).replace(/'/g, "\\'")}')">
+          <div class="profile-card-avatar-wrap avatar-loading-box">
+            ${window.Auth?.avatarShimmerMarkup?.({ tight: true, small: true }) || ''}
+            <img src="${avatar}" alt="${displayName}" class="profile-card-avatar avatar-img-reveal" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(subject.name).replace(/'/g, "\\'")}')">
           </div>
           <div class="profile-card-meta">
             <h3 class="profile-card-name" title="${displayName}">
@@ -655,6 +656,7 @@ const Dashboard = {
   },
 
   bindUniversalCardEvents() {
+    window.Auth?.hydrateAvatarShimmers?.(document.getElementById('universalGrid') || document);
     // Whole card click navigation
     document.querySelectorAll('.universal-profile-card').forEach(card => {
       card.addEventListener('click', (e) => {
@@ -765,11 +767,13 @@ const Dashboard = {
           return `
           <a href="/s/${s.slug}" class="followed-avatar-item" title="${this.escapeHtml(s.name)}">
             <div class="followed-avatar-ring">
-              <img src="${av}" alt="${this.escapeHtml(s.name)}" class="followed-avatar-img" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(s.name).replace(/'/g, "\\'")}')">
+              ${window.Auth?.avatarShimmerMarkup?.({ tight: false, small: true }) || ''}
+              <img src="${av}" alt="${this.escapeHtml(s.name)}" class="followed-avatar-img avatar-img-reveal" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(s.name).replace(/'/g, "\\'")}')">
             </div>
             <span class="followed-avatar-name">${this.escapeHtml(s.name)}</span>
           </a>
         `}).join('');
+        window.Auth?.hydrateAvatarShimmers?.(avatarsTrack);
 
         // Ensure shuffle button exists in ribbon
         let shuffleBtn = document.getElementById('btnShuffleFeed');
@@ -897,6 +901,7 @@ const Dashboard = {
 
         // Bind events on new cards
         newCards.forEach(card => this.bindSinglePostEvents(card));
+        window.Auth?.hydrateAvatarShimmers?.(feedStream);
 
         if (!this.feedHasMore) {
           if (this.feedObserver) {
@@ -1024,7 +1029,10 @@ const Dashboard = {
         <!-- Post Header -->
         <div class="post-header">
           <a href="/s/${post.subject_slug}" class="post-author">
-            <img src="${avatar}" alt="${this.escapeHtml(post.subject_name)}" class="post-author-avatar" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(post.subject_name).replace(/'/g, "\\'")}')">
+            <span class="post-author-avatar-wrap avatar-loading-box">
+              ${window.Auth?.avatarShimmerMarkup?.({ tight: true, small: true }) || ''}
+              <img src="${avatar}" alt="${this.escapeHtml(post.subject_name)}" class="post-author-avatar avatar-img-reveal" loading="lazy" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(post.subject_name).replace(/'/g, "\\'")}')">
+            </span>
             <div>
               <h4 class="post-author-name">${this.escapeHtml(post.subject_name)}</h4>
               <p class="post-meta-sub">@${this.escapeHtml(post.subject_slug)} &bull; ${this.formatTimeAgo(post.created_at)}</p>
@@ -1329,6 +1337,7 @@ const Dashboard = {
   },
 
   bindFeedPostEvents(container = document) {
+    window.Auth?.hydrateAvatarShimmers?.(container);
     const cards = container.querySelectorAll('.feed-post-card');
     cards.forEach(card => this.bindSinglePostEvents(card));
   },
@@ -1848,6 +1857,7 @@ const Dashboard = {
       }
 
       list.innerHTML = subjects.map(s => this.renderMyProfileItem(s)).join('');
+      window.Auth?.hydrateAvatarShimmers?.(list);
       this.bindMyProfileActions();
 
     } catch (err) {
@@ -1878,7 +1888,10 @@ const Dashboard = {
       <div class="my-profile-item" data-id="${subject.id}">
         <div class="my-profile-header">
           <div class="my-profile-left">
-            <img src="${avatar}" alt="${this.escapeHtml(subject.name)}" class="my-profile-avatar" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(subject.name).replace(/'/g, "\\'")}')">
+            <span class="my-profile-avatar-wrap avatar-loading-box">
+              ${window.Auth?.avatarShimmerMarkup?.({ tight: true, small: true }) || ''}
+              <img src="${avatar}" alt="${this.escapeHtml(subject.name)}" class="my-profile-avatar avatar-img-reveal" onerror="this.onerror=null;this.src=Auth.getInitialsAvatar('${this.escapeHtml(subject.name).replace(/'/g, "\\'")}')">
+            </span>
             <div>
               <h4 class="my-profile-title">
                 ${this.escapeHtml(subject.name)}

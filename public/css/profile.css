@@ -228,6 +228,8 @@
 }
 
 .profile-avatar {
+  position: relative;
+  z-index: 2;
   width: 140px;
   height: 140px;
   border-radius: 50%;
@@ -238,6 +240,7 @@
 
 .avatar-edit-btn {
   position: absolute;
+  z-index: 3;
   bottom: 4px;
   right: 4px;
   width: 36px;

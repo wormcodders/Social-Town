@@ -288,6 +288,42 @@ const Auth = {
   isAdmin() {
     return this.currentUser?.role === 'admin';
   },
+
+  /**
+   * Render a circular shimmer overlay behind an avatar image while it loads
+   */
+  avatarShimmerMarkup({ tight = true, small = true } = {}) {
+    const classes = ['avatar-loading-shimmer'];
+    if (tight) classes.push('avatar-loading-shimmer--tight');
+    if (small) classes.push('avatar-loading-shimmer--sm');
+    return `<span class="${classes.join(' ')}" aria-hidden="true"><i class="fas fa-user"></i></span>`;
+  },
+
+  /**
+   * Bind reveal-on-load behavior for circular avatars inside a root node
+   */
+  hydrateAvatarShimmers(root = document) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    root.querySelectorAll('img.avatar-img-reveal').forEach((img) => {
+      const markLoaded = () => {
+        img.classList.add('loaded');
+        img.parentElement?.classList.add('avatar-loaded');
+      };
+
+      if (img.dataset.avatarBound !== '1') {
+        img.dataset.avatarBound = '1';
+        img.addEventListener('load', markLoaded);
+        img.addEventListener('error', () => {
+          if (!img.onerror) markLoaded();
+        });
+      }
+
+      if (img.complete) {
+        if (img.naturalWidth > 0) markLoaded();
+        else if (!img.onerror) markLoaded();
+      }
+    });
+  },
   
   /**
    * Require authentication - returns promise that resolves if logged in, rejects if not

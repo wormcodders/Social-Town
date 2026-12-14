@@ -260,7 +260,8 @@ class HomePage {
         <a href="/s/${s.slug}" class="trending-item" title="${this.escapeHtml(s.name)} (@${s.slug})">
           <div class="trending-avatar-box">
             ${s.avatar_url ? `
-              <img src="${s.avatar_url}" alt="${this.escapeHtml(s.name)}" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+              ${window.Auth?.avatarShimmerMarkup?.({ tight: false, small: true }) || ''}
+              <img src="${s.avatar_url}" alt="${this.escapeHtml(s.name)}" class="avatar-img-reveal" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
             ` : `
               <div class="trending-placeholder-avatar">
                 <i class="fas fa-user"></i>
@@ -287,6 +288,7 @@ class HomePage {
         track.classList.remove('no-marquee');
         track.innerHTML = itemsHtml + itemsHtml;
       }
+      window.Auth?.hydrateAvatarShimmers?.(track);
 
     } catch (err) {
       console.error('Trending banner error:', err);
@@ -572,8 +574,9 @@ class HomePage {
     return `
       <article class="universal-profile-card" data-id="${subject.id}" data-slug="${subject.slug}" title="Click to view ${displayName}'s profile">
         <div class="profile-card-top">
-          <div class="profile-card-avatar-wrap">
-            <img src="${avatar}" alt="${displayName}" class="profile-card-avatar" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+          <div class="profile-card-avatar-wrap avatar-loading-box">
+            ${window.Auth?.avatarShimmerMarkup?.({ tight: true, small: true }) || ''}
+            <img src="${avatar}" alt="${displayName}" class="profile-card-avatar avatar-img-reveal" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
           </div>
           <div class="profile-card-meta">
             <h3 class="profile-card-name" title="${displayName}">
@@ -616,6 +619,7 @@ class HomePage {
    * Clicking the follow button toggles follow with stopPropagation.
    */
   bindUniversalCardEvents() {
+    window.Auth?.hydrateAvatarShimmers?.(document.getElementById('universalGrid') || document);
     // Whole card click navigation
     document.querySelectorAll('.universal-profile-card').forEach(card => {
       card.addEventListener('click', (e) => {
