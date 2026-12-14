@@ -1204,6 +1204,7 @@ function openSubjectModal(subject = null) {
 }
 
 async function handleSubjectSubmit(e) {
+  if (!$('#subject-name')) return;
   e.preventDefault();
   
   const id = $('#subject-id').value;
@@ -1794,8 +1795,10 @@ function initEventListeners() {
     });
   });
   
-  // Subject form
-  $('#subject-form')?.addEventListener('submit', handleSubjectSubmit);
+  // Subject form (admin/index.html quick modal only)
+  if ($('#subject-name')) {
+    $('#subject-form')?.addEventListener('submit', handleSubjectSubmit);
+  }
   
   // Checkbox handling for bulk actions
   $('#select-all-subjects')?.addEventListener('change', (e) => handleSelectAll('subject', e.target));

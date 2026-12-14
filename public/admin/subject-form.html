@@ -225,6 +225,123 @@
       flex-wrap: wrap;
     }
 
+    /* Profile Download Links Editor */
+    .download-links-card {
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .download-links-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .download-links-quick-btns {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .download-links-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .download-links-empty {
+      text-align: center;
+      padding: 20px 14px;
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      background: var(--surface-2);
+      color: var(--text-muted);
+      font-size: 0.85rem;
+    }
+
+    .download-link-editor-row {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    .download-link-fields {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .download-link-top-grid {
+      display: grid;
+      grid-template-columns: 150px 1fr 140px;
+      gap: 8px;
+    }
+
+    @media (max-width: 720px) {
+      .download-link-top-grid {
+        grid-template-columns: 1fr;
+      }
+      .download-link-editor-row {
+        flex-direction: column;
+      }
+    }
+
+    .download-link-row-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    @media (max-width: 720px) {
+      .download-link-row-actions {
+        flex-direction: row;
+        align-self: flex-end;
+      }
+    }
+
+    .dl-action-icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 150ms ease;
+    }
+
+    .dl-action-icon-btn:hover:not(:disabled) {
+      background: var(--surface-3);
+      color: var(--text);
+    }
+
+    .dl-action-icon-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .dl-action-icon-btn.danger:hover {
+      background: #fef2f2;
+      color: #dc2626;
+      border-color: rgba(220, 38, 38, 0.35);
+    }
+
     .btn-ai-fetch {
       background: linear-gradient(135deg, #6366f1 0%, #ec4899 100%);
       color: white;
@@ -1601,6 +1718,37 @@
               </div>
             </div>
 
+            <!-- Step 3: Profile Download Links -->
+            <div class="download-links-card" id="download-links-section">
+              <div class="download-links-header">
+                <div>
+                  <label class="form-label" style="font-size: 0.98rem; font-weight: 600; margin-bottom: 2px;">Download Links &amp; Archives</label>
+                  <p class="form-hint" style="margin: 0;">Optional links shown in the profile Download dialog (e.g., all videos pack, image .zip archive). Leave empty to hide the Download button.</p>
+                </div>
+                <div class="download-links-quick-btns">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-dl-videos" onclick="addDownloadLinkPreset('videos')">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px; vertical-align: -2px;">
+                      <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+                    </svg>
+                    + Videos Link
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-dl-zip" onclick="addDownloadLinkPreset('images_zip')">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px; vertical-align: -2px;">
+                      <path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>
+                    </svg>
+                    + Images ZIP
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-dl-custom" onclick="addDownloadLinkPreset('other')">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px; vertical-align: -2px;">
+                      <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+                    </svg>
+                    + Custom Link
+                  </button>
+                </div>
+              </div>
+              <div class="download-links-list" id="download-links-list"></div>
+            </div>
+
             <div class="form-actions">
               <button type="submit" class="btn btn-primary">Save Changes</button>
               <button type="button" class="btn btn-secondary" onclick="window.location.href='/admin/'">Cancel</button>
@@ -1727,8 +1875,147 @@
     // Subject Form State
     const formState = {
       subjectId: null,
-      media: []
+      media: [],
+      downloadLinks: []
     };
+
+    const DOWNLOAD_PRESETS = {
+      videos: { type: 'videos', label: 'Profile Videos Pack', note: '' },
+      images_zip: { type: 'images_zip', label: 'Images Archive (ZIP)', note: '' },
+      archive: { type: 'archive', label: 'Full Profile Archive', note: '' },
+      other: { type: 'other', label: '', note: '' }
+    };
+
+    function renderDownloadLinksEditor() {
+      const listEl = document.getElementById('download-links-list');
+      if (!listEl) return;
+
+      if (!formState.downloadLinks || formState.downloadLinks.length === 0) {
+        listEl.innerHTML = `
+          <div class="download-links-empty">
+            No download links configured yet. Use the buttons above to add video links, image ZIP archives, or custom download packages.
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = formState.downloadLinks.map((item, idx) => {
+        const type = item.type || 'other';
+        return `
+          <div class="download-link-editor-row" data-dl-index="${idx}">
+            <div class="download-link-fields">
+              <div class="download-link-top-grid">
+                <div>
+                  <label class="form-label" style="font-size: 0.74rem; margin-bottom: 3px;">Category</label>
+                  <select class="form-input dl-field-type" onchange="updateDownloadLinkField(${idx}, 'type', this.value)">
+                    <option value="videos" ${type === 'videos' ? 'selected' : ''}>Videos Pack</option>
+                    <option value="images_zip" ${type === 'images_zip' ? 'selected' : ''}>Images ZIP</option>
+                    <option value="archive" ${type === 'archive' ? 'selected' : ''}>Full Archive</option>
+                    <option value="other" ${type === 'other' ? 'selected' : ''}>Custom Link</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="form-label" style="font-size: 0.74rem; margin-bottom: 3px;">Display Label *</label>
+                  <input type="text" class="form-input dl-field-label" maxlength="80" placeholder="e.g. Profile Videos (MP4)" value="${escapeHtml(item.label || '')}" oninput="updateDownloadLinkField(${idx}, 'label', this.value)">
+                </div>
+                <div>
+                  <label class="form-label" style="font-size: 0.74rem; margin-bottom: 3px;">Size / Note</label>
+                  <input type="text" class="form-input dl-field-note" maxlength="40" placeholder="e.g. 1.2 GB" value="${escapeHtml(item.note || '')}" oninput="updateDownloadLinkField(${idx}, 'note', this.value)">
+                </div>
+              </div>
+              <div>
+                <label class="form-label" style="font-size: 0.74rem; margin-bottom: 3px;">Download URL *</label>
+                <input type="text" inputmode="url" class="form-input dl-field-url" maxlength="2048" placeholder="https://example.com/profile-pack.zip" value="${escapeHtml(item.url || '')}" oninput="updateDownloadLinkField(${idx}, 'url', this.value)">
+              </div>
+            </div>
+            <div class="download-link-row-actions">
+              <button type="button" class="dl-action-icon-btn" onclick="moveDownloadLink(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move up" aria-label="Move up">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
+              </button>
+              <button type="button" class="dl-action-icon-btn" onclick="moveDownloadLink(${idx}, 1)" ${idx === formState.downloadLinks.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move down">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <button type="button" class="dl-action-icon-btn danger" onclick="removeDownloadLink(${idx})" title="Remove link" aria-label="Remove link">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function addDownloadLinkPreset(presetKey = 'other') {
+      if (formState.downloadLinks.length >= 20) {
+        showToast('Maximum 20 download links per profile allowed.', 'warning');
+        return;
+      }
+      const preset = DOWNLOAD_PRESETS[presetKey] || DOWNLOAD_PRESETS.other;
+      formState.downloadLinks.push({
+        type: preset.type,
+        label: preset.label,
+        url: '',
+        note: preset.note
+      });
+      renderDownloadLinksEditor();
+      const rows = document.querySelectorAll('#download-links-list .download-link-editor-row');
+      const lastRow = rows[rows.length - 1];
+      const focusTarget = lastRow?.querySelector(preset.label ? '.dl-field-url' : '.dl-field-label');
+      focusTarget?.focus();
+    }
+    window.addDownloadLinkPreset = addDownloadLinkPreset;
+
+    function updateDownloadLinkField(index, field, value) {
+      if (!formState.downloadLinks[index]) return;
+      formState.downloadLinks[index][field] = value;
+    }
+    window.updateDownloadLinkField = updateDownloadLinkField;
+
+    function moveDownloadLink(index, delta) {
+      const target = index + delta;
+      if (target < 0 || target >= formState.downloadLinks.length) return;
+      const [moved] = formState.downloadLinks.splice(index, 1);
+      formState.downloadLinks.splice(target, 0, moved);
+      renderDownloadLinksEditor();
+    }
+    window.moveDownloadLink = moveDownloadLink;
+
+    function removeDownloadLink(index) {
+      formState.downloadLinks.splice(index, 1);
+      renderDownloadLinksEditor();
+    }
+    window.removeDownloadLink = removeDownloadLink;
+
+    function collectAndValidateDownloadLinks() {
+      const validated = [];
+      for (let i = 0; i < formState.downloadLinks.length; i++) {
+        const entry = formState.downloadLinks[i] || {};
+        const rawUrl = String(entry.url || '').trim();
+        const rawLabel = String(entry.label || '').trim();
+        const rawNote = String(entry.note || '').trim();
+        const type = entry.type || 'other';
+
+        if (!rawUrl && !rawLabel && !rawNote) {
+          continue; // skip completely blank rows
+        }
+        if (!rawUrl) {
+          const urlInput = document.querySelectorAll('#download-links-list .dl-field-url')[i];
+          urlInput?.focus();
+          throw new Error(`Please enter a download URL for "${rawLabel || `Link #${i + 1}`}".`);
+        }
+        if (/^(?:javascript|vbscript|file|data):/i.test(rawUrl)) {
+          const urlInput = document.querySelectorAll('#download-links-list .dl-field-url')[i];
+          urlInput?.focus();
+          throw new Error(`Invalid or unsafe URL scheme on "${rawLabel || `Link #${i + 1}`}".`);
+        }
+        validated.push({
+          type,
+          label: rawLabel || (DOWNLOAD_PRESETS[type]?.label || 'Download Link'),
+          url: rawUrl,
+          note: rawNote
+        });
+      }
+      return validated;
+    }
 
     // URL params
     const urlParams = new URLSearchParams(window.location.search);
@@ -1796,8 +2083,10 @@
       if (!formState.subjectId) return;
       
       try {
-        await loadImgLinkPoolForSubjectForm();
-        const data = await api(`/api/admin/subjects/${formState.subjectId}`);
+        const [, data] = await Promise.all([
+          loadImgLinkPoolForSubjectForm(),
+          api(`/api/admin/subjects/${formState.subjectId}`)
+        ]);
         const subject = data.subject;
         
         document.getElementById('subject-id').value = subject.id;
@@ -1807,6 +2096,17 @@
         document.getElementById('age').value = subject.age || '';
         document.getElementById('is-featured').checked = subject.is_featured;
         document.getElementById('is-active').checked = subject.is_active;
+        if (formState.downloadLinks.length === 0) {
+          formState.downloadLinks = Array.isArray(subject.download_links)
+            ? subject.download_links.map(link => ({
+                type: link.type || 'other',
+                label: link.label || '',
+                url: link.url || '',
+                note: link.note || ''
+              }))
+            : [];
+          renderDownloadLinksEditor();
+        }
         showPinnedImgLinkBinding(subject);
         
         if (subject.avatar_url) {
@@ -1988,6 +2288,14 @@
         ? (document.getElementById('imglink-account-select')?.value || '').trim()
         : '';
 
+      let validatedDownloadLinks = [];
+      try {
+        validatedDownloadLinks = collectAndValidateDownloadLinks();
+      } catch (validationErr) {
+        showToast(validationErr.message, 'error');
+        return;
+      }
+
       const data = {
         name: document.getElementById('name').value,
         bio: document.getElementById('bio').value,
@@ -1996,6 +2304,7 @@
         age: document.getElementById('age').value ? parseInt(document.getElementById('age').value, 10) : null,
         is_featured: document.getElementById('is-featured').checked,
         is_active: document.getElementById('is-active').checked,
+        download_links: validatedDownloadLinks,
         ...(!formState.subjectId && selectedAccountId ? { imglink_account_id: selectedAccountId } : {})
       };
       
@@ -2020,6 +2329,15 @@
         }
 
         if (result.subject) {
+          if (Array.isArray(result.subject.download_links)) {
+            formState.downloadLinks = result.subject.download_links.map(link => ({
+              type: link.type || 'other',
+              label: link.label || '',
+              url: link.url || '',
+              note: link.note || ''
+            }));
+            renderDownloadLinksEditor();
+          }
           showPinnedImgLinkBinding(result.subject);
         }
         
@@ -3189,6 +3507,7 @@
       loadSubject();
     } else {
       loadImgLinkPoolForSubjectForm();
+      renderDownloadLinksEditor();
       document.querySelector('.tab[data-tab="media"]').disabled = true;
       document.querySelector('.tab[data-tab="media"]').style.opacity = '0.5';
     }

@@ -307,6 +307,13 @@ class SubjectProfile {
     mediaCountEl.textContent = this.formatCount(this.subject.media_count || 0);
     followersCountEl.textContent = this.formatCount(this.subject.follower_count || 0);
 
+    // Show Download button only when at least one valid download link is configured
+    const downloadBtn = document.getElementById('profile-download-btn');
+    if (downloadBtn) {
+      const validDownloads = this.getValidDownloadLinks();
+      downloadBtn.classList.toggle('hidden', validDownloads.length === 0);
+    }
+
     // Setup follow button
     if (followBtn) {
       const isFollowing = this.subject.is_following || false;
@@ -1587,6 +1594,128 @@ class SubjectProfile {
         this.triggerShareModal(null);
       });
     }
+
+    const profileDownloadBtn = document.getElementById('profile-download-btn');
+    if (profileDownloadBtn) {
+      profileDownloadBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openDownloadModal();
+      });
+    }
+
+    const downloadCloseBtn = document.getElementById('download-close-btn');
+    const downloadOverlay = document.getElementById('download-modal-overlay');
+    if (downloadCloseBtn) {
+      downloadCloseBtn.addEventListener('click', () => this.closeDownloadModal());
+    }
+    if (downloadOverlay) {
+      downloadOverlay.addEventListener('click', (e) => {
+        if (e.target === downloadOverlay) {
+          this.closeDownloadModal();
+        }
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && downloadOverlay && !downloadOverlay.classList.contains('hidden')) {
+        this.closeDownloadModal();
+      }
+    });
+  }
+
+  getValidDownloadLinks() {
+    const raw = this.subject?.download_links;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item) => {
+      if (!item || typeof item.url !== 'string') return false;
+      const u = item.url.trim();
+      return (u.startsWith('/') && !u.startsWith('//')) || /^https?:\/\//i.test(u);
+    });
+  }
+
+  getDownloadHostLabel(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      return parsed.hostname.replace(/^www\./i, '');
+    } catch (_) {
+      return rawUrl;
+    }
+  }
+
+  openDownloadModal() {
+    const overlay = document.getElementById('download-modal-overlay');
+    const titleEl = document.getElementById('download-modal-title');
+    const subtitleEl = document.getElementById('download-modal-subtitle');
+    const listEl = document.getElementById('download-links-container');
+    if (!overlay || !listEl) return;
+
+    const links = this.getValidDownloadLinks();
+    if (links.length === 0) return;
+
+    const typeMeta = {
+      videos: { icon: 'fa-film', fallbackLabel: 'Profile Videos' },
+      images_zip: { icon: 'fa-file-archive', fallbackLabel: 'Images Archive (ZIP)' },
+      archive: { icon: 'fa-box-open', fallbackLabel: 'Full Archive' },
+      other: { icon: 'fa-download', fallbackLabel: 'Download Link' }
+    };
+
+    if (titleEl) {
+      titleEl.textContent = `Download — ${this.subject?.name || 'Profile'}`;
+    }
+    if (subtitleEl) {
+      subtitleEl.textContent = `${links.length} available ${links.length === 1 ? 'link' : 'links'}`;
+    }
+
+    listEl.innerHTML = links.map((link, idx) => {
+      const type = typeMeta[link.type] ? link.type : 'other';
+      const meta = typeMeta[type];
+      const label = this.escapeHtml(link.label || meta.fallbackLabel);
+      const noteHtml = link.note ? `<span class="download-link-note">${this.escapeHtml(link.note)}</span>` : '';
+      const host = this.escapeHtml(this.getDownloadHostLabel(link.url));
+      const safeHref = this.escapeHtml(link.url);
+
+      return `
+        <div class="download-link-card" data-download-index="${idx}">
+          <div class="download-link-main">
+            <div class="download-link-icon type-${type}">
+              <i class="fas ${meta.icon}" aria-hidden="true"></i>
+            </div>
+            <div class="download-link-meta">
+              <div class="download-link-title-row">
+                <span class="download-link-label" title="${label}">${label}</span>
+                ${noteHtml}
+              </div>
+              <div class="download-link-domain" title="${safeHref}">${host}</div>
+            </div>
+          </div>
+          <div class="download-link-actions">
+            <button type="button" class="download-copy-btn" data-copy-url="${safeHref}" title="Copy link" aria-label="Copy link for ${label}">
+              <i class="fas fa-copy" aria-hidden="true"></i>
+            </button>
+            <a class="download-go-btn" href="${safeHref}" target="_blank" rel="noopener noreferrer">
+              <i class="fas fa-external-link-alt" aria-hidden="true"></i>
+              <span>Open</span>
+            </a>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.download-copy-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const url = btn.getAttribute('data-copy-url');
+        if (url && navigator.clipboard) {
+          navigator.clipboard.writeText(url).then(() => {
+            if (window.Toast) Toast.success('Download link copied!');
+          }).catch(() => {});
+        }
+      });
+    });
+
+    overlay.classList.remove('hidden');
+  }
+
+  closeDownloadModal() {
+    document.getElementById('download-modal-overlay')?.classList.add('hidden');
   }
 
   /**

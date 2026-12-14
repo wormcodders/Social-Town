@@ -22,9 +22,22 @@ const {
   sanitizeText,
   generateSafeBaseSlug,
   sanitizeRedirectLinks,
+  sanitizeDownloadLinks,
 } = require('../utils/security');
 
 const router = express.Router();
+
+function formatAdminSubject(subject) {
+  if (!subject) return subject;
+  const formatted = {
+    ...subject,
+    download_links: sanitizeDownloadLinks(subject.download_links),
+  };
+  if (subject.media_count !== undefined) {
+    formatted.media_count = Number(subject.media_count || 0);
+  }
+  return formatted;
+}
 
 // POST /api/admin/login
 router.post('/login', asyncHandler(async (req, res) => {
@@ -160,7 +173,7 @@ router.post('/subjects', adminAuth, asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'Validation failed', details: validation.error.errors });
   }
 
-  const { name, bio, avatar_url, country, age, is_featured, is_active, imglink_account_id } = validation.data;
+  const { name, bio, avatar_url, country, age, is_featured, is_active, imglink_account_id, download_links } = validation.data;
 
   // Generate slug from name
   const slug = generateSafeBaseSlug(name);
@@ -175,11 +188,12 @@ router.post('/subjects', adminAuth, asyncHandler(async (req, res) => {
   const assignedAccount = await cloudStorage.selectImgLinkAccountForNewProfile(preferredAccountId);
   const pinnedAccountId = assignedAccount?.id || preferredAccountId || '';
   const activeFlag = (is_active === false || is_active === 0 || is_active === '0') ? 0 : 1;
+  const cleanDownloadLinks = sanitizeDownloadLinks(download_links);
 
   const result = await dbRun(
-    `INSERT INTO subjects (name, slug, bio, avatar_url, country, age, is_featured, is_active, imglink_account_id, imglink_folder_name, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-    [name, finalSlug, bio || null, avatar_url || null, country || '', age || null, is_featured ? 1 : 0, activeFlag, pinnedAccountId, name]
+    `INSERT INTO subjects (name, slug, bio, avatar_url, country, age, is_featured, is_active, imglink_account_id, imglink_folder_name, download_links, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+    [name, finalSlug, bio || null, avatar_url || null, country || '', age || null, is_featured ? 1 : 0, activeFlag, pinnedAccountId, name, JSON.stringify(cleanDownloadLinks)]
   );
 
   const subject = await dbGet(`SELECT ${getSubjectSafeColumns('')} FROM subjects WHERE id = ?`, [result.lastID]);
@@ -203,7 +217,7 @@ router.post('/subjects', adminAuth, asyncHandler(async (req, res) => {
     aiWorker.queueAvatarDuplicationCheck(result.lastID);
   }
 
-  res.status(201).json({ subject });
+  res.status(201).json({ subject: formatAdminSubject(subject) });
 }));
 
 // GET /api/admin/subjects - List all subjects (including inactive)
@@ -309,7 +323,7 @@ router.get('/subjects', adminAuth, asyncHandler(async (req, res) => {
   const total = Number(countRow?.total || 0);
 
   res.json({
-    subjects: subjects.map(s => ({ ...s, media_count: Number(s.media_count || 0) })),
+    subjects: subjects.map(formatAdminSubject),
     pagination: {
       page: parsedPage,
       limit: parsedLimit,
@@ -338,7 +352,7 @@ router.get('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
   }
 
   res.json({
-    subject: { ...subject, media_count: Number(subject.media_count || 0) },
+    subject: formatAdminSubject(subject),
   });
 }));
 
@@ -351,7 +365,7 @@ router.patch('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'Validation failed', details: validation.error.errors });
   }
 
-  const { name, bio, avatar_url, country, age, is_featured, is_active } = validation.data;
+  const { name, bio, avatar_url, country, age, is_featured, is_active, download_links } = validation.data;
 
   // Check subject exists
   const existing = await dbGet('SELECT id, avatar_url, imglink_account_id, imglink_folder_name FROM subjects WHERE id = ?', [id]);
@@ -407,6 +421,10 @@ router.patch('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
     updates.push('is_active = ?');
     values.push(is_active ? 1 : 0);
   }
+  if (download_links !== undefined) {
+    updates.push('download_links = ?');
+    values.push(JSON.stringify(sanitizeDownloadLinks(download_links)));
+  }
 
   if (updates.length === 0) {
     return res.status(400).json({ error: 'No fields to update' });
@@ -419,8 +437,8 @@ router.patch('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
     aiWorker.queueAvatarDuplicationCheck(id);
   }
 
-  const subject = await dbGet('SELECT * FROM subjects WHERE id = ?', [id]);
-  res.json({ subject });
+  const subject = await dbGet(`SELECT ${getSubjectSafeColumns('')} FROM subjects WHERE id = ?`, [id]);
+  res.json({ subject: formatAdminSubject(subject) });
 }));
 
 // DELETE /api/admin/subjects/:id - Delete subject and all associated media

@@ -152,10 +152,32 @@ function generateSafeBaseSlug(name) {
 }
 
 /**
- * Normalize & validate an array (or JSON string) of navbar redirect links.
- * Enforces safe http/https/relative URLs and sanitized FontAwesome icon classes / image URLs.
+ * Normalize & validate an external link URL (allows relative '/' or http/https URLs).
+ * Returns normalized string (max 2048 chars) or null if unsafe/empty.
  */
-function sanitizeRedirectLinks(input) {
+function normalizeSafeExternalUrl(input) {
+  let rawUrl = typeof input === 'string' ? input.trim() : '';
+  if (!rawUrl) return null;
+
+  // Block dangerous URI schemes
+  if (/^(?:javascript|vbscript|file|data):/i.test(rawUrl)) return null;
+
+  // Prepend https:// if user entered a bare domain (no protocol, no leading '/')
+  if (!rawUrl.startsWith('/') && !/^https?:\/\//i.test(rawUrl)) {
+    if (rawUrl.includes(':') && !/^[^/]+:\d+/.test(rawUrl)) {
+      return null; // unknown scheme
+    }
+    rawUrl = `https://${rawUrl}`;
+  }
+
+  if (!isSafeUrl(rawUrl)) return null;
+  return rawUrl.slice(0, 2048);
+}
+
+/**
+ * Parse a JSON string or array into a bounded list (max 20 items).
+ */
+function parseLinkArray(input, limit = 20) {
   let list = input;
   if (typeof list === 'string') {
     try {
@@ -164,27 +186,20 @@ function sanitizeRedirectLinks(input) {
       return [];
     }
   }
-  if (!Array.isArray(list)) return [];
+  return Array.isArray(list) ? list.slice(0, limit) : [];
+}
 
+/**
+ * Normalize & validate an array (or JSON string) of navbar redirect links.
+ * Enforces safe http/https/relative URLs and sanitized FontAwesome icon classes / image URLs.
+ */
+function sanitizeRedirectLinks(input) {
   const sanitized = [];
-  for (const item of list.slice(0, 20)) {
+  for (const item of parseLinkArray(input, 20)) {
     if (!item || typeof item !== 'object') continue;
 
-    let rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
-    if (!rawUrl) continue;
-
-    // Block dangerous URI schemes
-    if (/^(?:javascript|vbscript|file|data):/i.test(rawUrl)) continue;
-
-    // Prepend https:// if user entered a bare domain (no protocol, no leading '/')
-    if (!rawUrl.startsWith('/') && !/^https?:\/\//i.test(rawUrl)) {
-      if (rawUrl.includes(':') && !/^[^/]+:\d+/.test(rawUrl)) {
-        continue; // unknown scheme
-      }
-      rawUrl = `https://${rawUrl}`;
-    }
-
-    if (!isSafeUrl(rawUrl)) continue;
+    const safeUrl = normalizeSafeExternalUrl(item.url);
+    if (!safeUrl) continue;
 
     const rawIcon = typeof item.icon === 'string' ? item.icon.trim() : '';
     const safeIcon = /^[a-z0-9\s-]{2,60}$/i.test(rawIcon) ? rawIcon : 'fas fa-external-link-alt';
@@ -194,10 +209,44 @@ function sanitizeRedirectLinks(input) {
 
     sanitized.push({
       label: sanitizeText(item.label || '', 60) || 'External Link',
-      url: rawUrl.slice(0, 2048),
+      url: safeUrl,
       icon: safeIcon,
       icon_url: safeIconUrl,
       new_tab: item.new_tab !== false && item.new_tab !== 0 && item.new_tab !== 'false',
+    });
+  }
+  return sanitized;
+}
+
+const DOWNLOAD_LINK_TYPE_DEFAULTS = {
+  videos: 'Profile Videos',
+  images_zip: 'Images Archive (ZIP)',
+  archive: 'Full Archive',
+  other: 'Download Link',
+};
+
+/**
+ * Normalize & validate an array (or JSON string) of profile download links.
+ * Enforces safe http/https/relative URLs and sanitized labels, types, and notes.
+ */
+function sanitizeDownloadLinks(input) {
+  const sanitized = [];
+  for (const item of parseLinkArray(input, 20)) {
+    if (!item || typeof item !== 'object') continue;
+
+    const safeUrl = normalizeSafeExternalUrl(item.url);
+    if (!safeUrl) continue;
+
+    const rawType = typeof item.type === 'string' ? item.type.trim().toLowerCase() : 'other';
+    const type = Object.prototype.hasOwnProperty.call(DOWNLOAD_LINK_TYPE_DEFAULTS, rawType)
+      ? rawType
+      : 'other';
+
+    sanitized.push({
+      label: sanitizeText(item.label || '', 80) || DOWNLOAD_LINK_TYPE_DEFAULTS[type],
+      url: safeUrl,
+      type,
+      note: sanitizeText(item.note || '', 40),
     });
   }
   return sanitized;
@@ -303,6 +352,7 @@ const createSubjectSchema = z.object({
   is_featured: z.boolean().optional(),
   is_active: z.union([z.boolean(), z.number()]).optional(),
   imglink_account_id: z.union([z.string().trim().max(100), z.literal(''), z.null()]).optional(),
+  download_links: z.union([z.array(z.any()), z.string(), z.null()]).optional(),
 });
 
 /**
@@ -327,6 +377,7 @@ const updateSubjectSchema = z.object({
   ]).optional(),
   is_featured: z.boolean().optional(),
   is_active: z.union([z.boolean(), z.number()]).optional(),
+  download_links: z.union([z.array(z.any()), z.string(), z.null()]).optional(),
 });
 
 /**
@@ -359,7 +410,9 @@ module.exports = {
   isSafeUrl,
   isReservedUsername,
   generateSafeBaseSlug,
+  normalizeSafeExternalUrl,
   sanitizeRedirectLinks,
+  sanitizeDownloadLinks,
   
   // Schemas
   registerSchema,

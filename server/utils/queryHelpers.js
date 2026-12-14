@@ -15,7 +15,7 @@ const SUBJECT_CARD_FIELDS = [
 const SUBJECT_SAFE_FIELDS = [
   ...SUBJECT_CARD_FIELDS,
   'duplicate_match_percent', 'duplicate_match_subject_id', 'uniqueness_score',
-  'imglink_account_id', 'imglink_folder_name', 'imglink_album_id'
+  'imglink_account_id', 'imglink_folder_name', 'imglink_album_id', 'download_links'
 ];
 
 const MEDIA_PUBLIC_FIELDS = [

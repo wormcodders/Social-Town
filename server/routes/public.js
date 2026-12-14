@@ -3,7 +3,7 @@ const router = express.Router();
 const { dbRun, dbGet, dbAll } = require('../db');
 const { optionalAuth, getUserById } = require('../middleware/userAuth');
 const { asyncHandler } = require('../middleware/errors');
-const { commentSchema, sanitizeText, sanitizeRedirectLinks } = require('../utils/security');
+const { commentSchema, sanitizeText, sanitizeRedirectLinks, sanitizeDownloadLinks } = require('../utils/security');
 const trafficAnalytics = require('../utils/trafficAnalytics');
 const {
   getSubjectCardColumns,
@@ -561,6 +561,7 @@ router.get('/subjects/:slug', optionalAuth, asyncHandler(async (req, res) => {
     res.json({
       subject: {
         ...subject,
+        download_links: sanitizeDownloadLinks(subject.download_links),
         is_following: isFollowing,
         profile_rank: profileRank,
         total_engagement: totalEngagement,

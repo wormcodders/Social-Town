@@ -326,6 +326,7 @@ async function runSupabaseMigrations(pool) {
       imglink_account_id VARCHAR(100) DEFAULT '',
       imglink_folder_name TEXT DEFAULT '',
       imglink_album_id VARCHAR(255) DEFAULT '',
+      download_links TEXT DEFAULT '[]',
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
@@ -587,7 +588,8 @@ async function runSupabaseMigrations(pool) {
         ADD COLUMN IF NOT EXISTS view_count INTEGER DEFAULT 0,
         ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT '',
         ADD COLUMN IF NOT EXISTS imglink_folder_name TEXT DEFAULT '',
-        ADD COLUMN IF NOT EXISTS imglink_album_id VARCHAR(255) DEFAULT ''`,
+        ADD COLUMN IF NOT EXISTS imglink_album_id VARCHAR(255) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS download_links TEXT DEFAULT '[]'`,
       `ALTER TABLE media
         ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active',
         ADD COLUMN IF NOT EXISTS storage_provider VARCHAR(50) DEFAULT 'cloud',
@@ -884,6 +886,7 @@ async function runMigrations() {
     "  imglink_account_id TEXT DEFAULT '',",
     "  imglink_folder_name TEXT DEFAULT '',",
     "  imglink_album_id TEXT DEFAULT '',",
+    "  download_links TEXT DEFAULT '[]',",
     "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
     "  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP",
     ");",
@@ -1224,6 +1227,10 @@ async function runMigrations() {
     } catch (sqliteBackfillErr) {
       console.warn('[SQLite Legacy ImgLink Backfill notice]:', sqliteBackfillErr.message);
     }
+
+    await ensureSqliteColumns('subjects', [
+      ['download_links', "TEXT DEFAULT '[]'"]
+    ]);
 
     await ensureSqliteColumns('ui_settings', [
       ['app_name', "TEXT DEFAULT 'MediaShare'"],
