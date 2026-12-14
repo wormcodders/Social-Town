@@ -44,12 +44,20 @@ body.instagram-theme {
   padding: 0;
 }
 
+body.instagram-theme .top-notification-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1002;
+}
+
 /* ============================================
    Navigation
    ============================================ */
 .navbar {
   position: fixed;
-  top: 0;
+  top: var(--top-notif-height, 0px);
   left: 0;
   right: 0;
   height: 60px;
@@ -261,11 +269,22 @@ body.instagram-theme {
    Trending Fire Banner (Past 24 Hours)
    ============================================ */
 .trending-fire-section {
-  margin-top: 60px;
+  margin-top: calc(60px + var(--top-notif-height, 0px));
   padding: 16px 0 20px;
   background: linear-gradient(180deg, #140b08 0%, #080808 100%);
   border-bottom: 1px solid #281a14;
   overflow: hidden;
+}
+
+body.no-trending-banner .dashboard {
+  margin-top: calc(60px + var(--top-notif-height, 0px));
+}
+
+@media (max-width: 640px) {
+  .trending-fire-section,
+  body.no-trending-banner .dashboard {
+    margin-top: calc(56px + var(--top-notif-height, 0px));
+  }
 }
 
 .trending-header {

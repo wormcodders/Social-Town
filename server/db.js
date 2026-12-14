@@ -376,6 +376,15 @@ async function runSupabaseMigrations(pool) {
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS media_shares (
+      id SERIAL PRIMARY KEY,
+      subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      media_id INTEGER DEFAULT NULL REFERENCES media(id) ON DELETE CASCADE,
+      user_id INTEGER DEFAULT NULL,
+      session_id VARCHAR(255) DEFAULT '',
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS follows (
       id SERIAL PRIMARY KEY,
       follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -471,6 +480,8 @@ async function runSupabaseMigrations(pool) {
       enable_pagination INTEGER DEFAULT 1,
       card_aspect_ratio VARCHAR(20) DEFAULT 'portrait',
       show_trending_banner INTEGER DEFAULT 1,
+      show_top_notification_bar INTEGER DEFAULT 1,
+      top_notification_message TEXT DEFAULT '',
       accent_color VARCHAR(30) DEFAULT '#e1306c',
       footer_text TEXT DEFAULT '© 2026 MediaShare',
       redirect_links TEXT DEFAULT '[]',
@@ -542,6 +553,8 @@ async function runSupabaseMigrations(pool) {
     CREATE INDEX IF NOT EXISTS idx_likes_media_created ON likes(media_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_comments_media ON comments(media_id);
     CREATE INDEX IF NOT EXISTS idx_comments_media_created ON comments(media_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_media_shares_subject_created ON media_shares(subject_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_media_shares_media_created ON media_shares(media_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_follows_follower ON follows(follower_id);
     CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(following_id);
     CREATE INDEX IF NOT EXISTS idx_subject_follows_user ON subject_follows(user_id);
@@ -606,6 +619,8 @@ async function runSupabaseMigrations(pool) {
         ADD COLUMN IF NOT EXISTS enable_pagination INTEGER DEFAULT 1,
         ADD COLUMN IF NOT EXISTS card_aspect_ratio VARCHAR(20) DEFAULT 'portrait',
         ADD COLUMN IF NOT EXISTS show_trending_banner INTEGER DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS show_top_notification_bar INTEGER DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS top_notification_message TEXT DEFAULT '',
         ADD COLUMN IF NOT EXISTS accent_color VARCHAR(30) DEFAULT '#e1306c',
         ADD COLUMN IF NOT EXISTS footer_text TEXT DEFAULT '© 2026 MediaShare',
         ADD COLUMN IF NOT EXISTS redirect_links TEXT DEFAULT '[]'`
@@ -921,6 +936,16 @@ async function runMigrations() {
     "  FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE,",
     "  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL",
     ");",
+    "CREATE TABLE IF NOT EXISTS media_shares (",
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "  subject_id INTEGER NOT NULL,",
+    "  media_id INTEGER DEFAULT NULL,",
+    "  user_id INTEGER DEFAULT NULL,",
+    "  session_id TEXT DEFAULT '',",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
+    "  FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,",
+    "  FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE",
+    ");",
     "CREATE INDEX IF NOT EXISTS idx_media_subject ON media(subject_id);",
     "CREATE INDEX IF NOT EXISTS idx_media_sort ON media(subject_id, sort_order);",
     "CREATE INDEX IF NOT EXISTS idx_likes_media ON likes(media_id);",
@@ -1008,6 +1033,8 @@ async function runMigrations() {
     "  enable_pagination INTEGER DEFAULT 1,",
     "  card_aspect_ratio TEXT DEFAULT 'portrait',",
     "  show_trending_banner INTEGER DEFAULT 1,",
+    "  show_top_notification_bar INTEGER DEFAULT 1,",
+    "  top_notification_message TEXT DEFAULT '',",
     "  accent_color TEXT DEFAULT '#e1306c',",
     "  footer_text TEXT DEFAULT '© 2026 MediaShare',",
     "  redirect_links TEXT DEFAULT '[]',",
@@ -1134,6 +1161,8 @@ async function runMigrations() {
     await sqliteRun('CREATE INDEX IF NOT EXISTS idx_likes_created ON likes(created_at DESC)');
     await sqliteRun('CREATE INDEX IF NOT EXISTS idx_likes_media_created ON likes(media_id, created_at)');
     await sqliteRun('CREATE INDEX IF NOT EXISTS idx_comments_media_created ON comments(media_id, created_at DESC)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_media_shares_subject_created ON media_shares(subject_id, created_at DESC)');
+    await sqliteRun('CREATE INDEX IF NOT EXISTS idx_media_shares_media_created ON media_shares(media_id, created_at DESC)');
 
     await ensureSqliteColumns('ai_settings', [
       ['imglink_api_key', "TEXT DEFAULT ''"],
@@ -1205,6 +1234,8 @@ async function runMigrations() {
       ['enable_pagination', 'INTEGER DEFAULT 1'],
       ['card_aspect_ratio', "TEXT DEFAULT 'portrait'"],
       ['show_trending_banner', 'INTEGER DEFAULT 1'],
+      ['show_top_notification_bar', 'INTEGER DEFAULT 1'],
+      ['top_notification_message', "TEXT DEFAULT ''"],
       ['accent_color', "TEXT DEFAULT '#e1306c'"],
       ['footer_text', "TEXT DEFAULT '© 2026 MediaShare'"],
       ['redirect_links', "TEXT DEFAULT '[]'"]

@@ -71,6 +71,7 @@ class SubjectProfile {
       if (res.ok) {
         const data = await res.json();
         if (data.settings) {
+          if (window.MediaWatermark) window.MediaWatermark._fetchedFromServer = true;
           this.applyUISettings(data.settings);
           try { localStorage.setItem('ui_settings', JSON.stringify(data.settings)); } catch (e) {}
         }
@@ -91,6 +92,9 @@ class SubjectProfile {
         const svg = brandText.querySelector('svg');
         brandText.innerHTML = (svg ? svg.outerHTML : '') + ' ' + this.escapeHtml(s.app_name);
       }
+    }
+    if (window.MediaWatermark) {
+      window.MediaWatermark.setSiteName(s.app_name || 'MediaShare');
     }
     if (s.accent_color) {
       document.documentElement.style.setProperty('--primary', s.accent_color);
@@ -640,9 +644,10 @@ class SubjectProfile {
 
     let mediaHTML = '';
     if (isVideo) {
-      const isStreamtape = item.streamtape_id || (mediaUrl && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(mediaUrl));
-      const stId = item.streamtape_id || (mediaUrl && mediaUrl.match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/)?.[1]);
-      const stEmbedUrl = stId ? `https://streamta.pe/e/${stId}` : (isStreamtape ? String(mediaUrl).replace('streamtape.com', 'streamta.pe') : '');
+      const stSource = item.streamtape_url || mediaUrl;
+      const isStreamtape = item.streamtape_id || (stSource && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(stSource));
+      const stId = item.streamtape_id || (stSource && stSource.match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/)?.[1]);
+      const stEmbedUrl = stId ? `https://streamta.pe/e/${stId}` : (isStreamtape ? String(stSource).replace('streamtape.com', 'streamta.pe') : '');
       const backupUrl = item.backup_url || '';
 
       if (isStreamtape && stEmbedUrl) {
@@ -748,6 +753,7 @@ class SubjectProfile {
         <!-- Media Container -->
         <div class="feed-media-wrap protected-media ${isVideo ? 'has-feed-video' : ''} ${isImmediate ? 'media-loaded' : ''}">
           ${mediaHTML}
+          ${window.MediaWatermark ? MediaWatermark.renderHtml(isVideo ? 'media-watermark--video' : '') : ''}
           <div class="media-shield"></div>
           <div class="heart-burst"></div>
         </div>
@@ -791,22 +797,18 @@ class SubjectProfile {
           ` : ''}
 
           <!-- Comments Preview (At most 3 recent comments) -->
-          ${item.comment_count > 0 ? `
-            ${item.comment_count > 3 ? `
-              <button class="feed-view-comments-btn" data-id="${item.id}">
-                View all ${item.comment_count} comments
-              </button>
-            ` : ''}
-            <div class="feed-comments-preview" id="feed-comments-preview-${item.id}">
-              ${(item.recent_comments || []).slice(0, 3).map(c => `
-                <div class="feed-comment-row">
-                  <img src="${c.avatar_url || '/uploads/avatars/default.svg'}" alt="${this.escapeHtml(c.username || 'Viewer')}" class="comment-avatar" />
-                  <span class="comment-author">${this.escapeHtml(c.username || 'Viewer')}</span>
-                  <span class="comment-text">${this.escapeHtml(c.text || c.content || '')}</span>
-                </div>
-              `).join('')}
-            </div>
-          ` : ''}
+          <button class="feed-view-comments-btn ${(item.comment_count || 0) > 3 ? '' : 'hidden'}" data-id="${item.id}">
+            View all ${item.comment_count || 0} comments
+          </button>
+          <div class="feed-comments-preview" id="feed-comments-preview-${item.id}">
+            ${(item.recent_comments || []).slice(0, 3).map(c => `
+              <div class="feed-comment-row">
+                <img src="${c.avatar_url || '/uploads/avatars/default.svg'}" alt="${this.escapeHtml(c.username || 'Viewer')}" class="comment-avatar" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'" />
+                <span class="comment-author">${this.escapeHtml(c.username || 'Viewer')}</span>
+                <span class="comment-text">${this.escapeHtml(c.text || c.content || '')}</span>
+              </div>
+            `).join('')}
+          </div>
         </div>
 
         <!-- Quick Reactions & Inline Comment -->
@@ -910,6 +912,7 @@ class SubjectProfile {
       <article class="ig-media-tile protected-media" data-id="${item.id}" data-type="${item.type}" tabindex="0" role="button" aria-label="View ${this.escapeHtml(titleText) || 'media'}" style="animation-delay: ${Math.min(index, 12) * 0.03}s">
         <div class="ig-tile-media" style="background-color: ${placeholderColor}">
           ${mediaContent}
+          ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--sm') : ''}
           <div class="media-shield"></div>
           ${isVideo ? `
             <div class="ig-video-indicator">
@@ -1012,6 +1015,9 @@ class SubjectProfile {
         ></iframe>
         ${this.renderMirrorDropdown(mediaId, resolvedStId, backupUrl, posterUrl, cleanEmbed, isMirror2 ? 'mirror2' : 'mirror1')}
       </div>
+      ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--video') : ''}
+      <div class="media-shield"></div>
+      <div class="heart-burst"></div>
     `;
   }
 
@@ -1053,6 +1059,9 @@ class SubjectProfile {
         ></video>
         ${this.renderMirrorDropdown(mediaId, stId, backupUrl, posterUrl, streamtapeUrl, 'backup')}
       </div>
+      ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--video') : ''}
+      <div class="media-shield"></div>
+      <div class="heart-burst"></div>
     `;
   }
 
@@ -1075,6 +1084,10 @@ class SubjectProfile {
         style="width: 100%; height: 100%; min-height: 360px; max-height: 700px; border: none; display: block;"
       ></iframe>
     `;
+    const mediaWrap = wrap.closest('.feed-media-wrap') || wrap;
+    if (window.MediaWatermark) {
+      window.MediaWatermark.ensure(mediaWrap, 'media-watermark--video');
+    }
   }
 
   /**
@@ -1140,6 +1153,7 @@ class SubjectProfile {
    */
   async submitFeedComment(mediaId, text, cardEl) {
     if (!text || !mediaId) return;
+    const targetCard = cardEl || document.querySelector(`.ig-feed-card[data-id="${mediaId}"]`);
 
     try {
       const res = await fetch(`/api/public/media/${mediaId}/comment`, {
@@ -1153,37 +1167,56 @@ class SubjectProfile {
 
       const data = await res.json();
       const item = this.media.find(m => m.id == mediaId);
+      const nextCount = data.comment_count !== undefined
+        ? Number(data.comment_count)
+        : ((item?.comment_count || 0) + 1);
+      const createdComment = data.comment || { username: 'Viewer', text };
+
       if (item) {
-        item.comment_count = data.comment_count !== undefined ? data.comment_count : (item.comment_count || 0) + 1;
+        item.comment_count = nextCount;
         if (!item.recent_comments) item.recent_comments = [];
-        item.recent_comments.unshift(data.comment || { username: 'Viewer', text });
+        item.recent_comments.unshift(createdComment);
       }
 
-      // Update card UI
-      if (cardEl) {
-        const countEl = cardEl.querySelector('.feed-comment-btn .action-count');
-        if (countEl) countEl.textContent = item?.comment_count || 1;
+      // Update card UI immediately
+      if (targetCard) {
+        const countEl = targetCard.querySelector('.feed-comment-btn .action-count');
+        if (countEl) countEl.textContent = nextCount;
 
-        const viewCommentsBtn = cardEl.querySelector('.feed-view-comments-btn');
+        const detailsEl = targetCard.querySelector('.feed-details');
+        let viewCommentsBtn = targetCard.querySelector('.feed-view-comments-btn');
+        if (!viewCommentsBtn && detailsEl) {
+          viewCommentsBtn = document.createElement('button');
+          viewCommentsBtn.className = 'feed-view-comments-btn hidden';
+          viewCommentsBtn.dataset.id = mediaId;
+          viewCommentsBtn.addEventListener('click', () => this.openMedia(mediaId));
+          detailsEl.appendChild(viewCommentsBtn);
+        }
         if (viewCommentsBtn) {
-          viewCommentsBtn.textContent = `View all ${item?.comment_count || 1} comments`;
-          if ((item?.comment_count || 1) > 3) {
+          viewCommentsBtn.textContent = `View all ${nextCount} comments`;
+          if (nextCount > 3) {
             viewCommentsBtn.classList.remove('hidden');
           } else {
             viewCommentsBtn.classList.add('hidden');
           }
         }
 
-        const previewContainer = cardEl.querySelector('.feed-comments-preview');
+        let previewContainer = targetCard.querySelector('.feed-comments-preview');
+        if (!previewContainer && detailsEl) {
+          previewContainer = document.createElement('div');
+          previewContainer.className = 'feed-comments-preview';
+          previewContainer.id = `feed-comments-preview-${mediaId}`;
+          detailsEl.appendChild(previewContainer);
+        }
         if (previewContainer) {
           const newRow = document.createElement('div');
           newRow.className = 'feed-comment-row';
-          const authorAvatar = data.comment?.avatar_url || '/uploads/avatars/default.svg';
-          const authorName = data.comment?.username || 'Viewer';
+          const authorAvatar = createdComment.avatar_url || '/uploads/avatars/default.svg';
+          const authorName = createdComment.username || 'Viewer';
           newRow.innerHTML = `
-            <img src="${authorAvatar}" alt="${this.escapeHtml(authorName)}" class="comment-avatar" />
+            <img src="${authorAvatar}" alt="${this.escapeHtml(authorName)}" class="comment-avatar" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'" />
             <span class="comment-author">${this.escapeHtml(authorName)}</span>
-            <span class="comment-text">${this.escapeHtml(text)}</span>
+            <span class="comment-text">${this.escapeHtml(createdComment.text || createdComment.content || text)}</span>
           `;
           previewContainer.prepend(newRow);
 
@@ -1197,6 +1230,9 @@ class SubjectProfile {
       // NO toast confirmation notification as requested!
     } catch (err) {
       console.error('Feed comment error:', err);
+      if (window.Toast) {
+        Toast.error('Failed to post comment. Please try again.');
+      }
     }
   }
 
@@ -1238,7 +1274,7 @@ class SubjectProfile {
         shareTitle = item.title || item.caption || `Check out this post by ${this.subject.name} on MediaShare`;
 
         // Increment share count
-        fetch(`/api/public/media/${mediaId}/share`, { method: 'POST' }).catch(() => {});
+        fetch(`/api/public/media/${mediaId}/share`, { method: 'POST', credentials: 'include' }).catch(() => {});
         item.share_count = (item.share_count || 0) + 1;
 
         // Update count in card
@@ -1248,6 +1284,8 @@ class SubjectProfile {
           if (shareCountEl) shareCountEl.textContent = item.share_count;
         }
       }
+    } else if (this.subject?.id) {
+      fetch(`/api/public/subjects/${this.subject.id}/share`, { method: 'POST', credentials: 'include' }).catch(() => {});
     }
 
     const modalOverlay = document.getElementById('share-modal-overlay');

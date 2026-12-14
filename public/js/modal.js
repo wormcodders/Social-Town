@@ -368,13 +368,19 @@ const Lightbox = {
     // Render media
     if (item.type?.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(item.filename || '')) {
       mediaContainer.innerHTML = `
-        <video src="/uploads/originals/${item.filename}" controls autoplay>
-          Your browser does not support video playback.
-        </video>
+        <div style="position: relative; display: inline-flex; max-width: 100%;">
+          <video src="/uploads/originals/${item.filename}" controls autoplay>
+            Your browser does not support video playback.
+          </video>
+          ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--video') : ''}
+        </div>
       `;
     } else {
       mediaContainer.innerHTML = `
-        <img src="/uploads/originals/${item.filename}" alt="${this.escapeHtml(item.title || '')}" />
+        <div style="position: relative; display: inline-flex; max-width: 100%;">
+          <img src="/uploads/originals/${item.filename}" alt="${this.escapeHtml(item.title || '')}" />
+          ${window.MediaWatermark ? MediaWatermark.renderHtml('') : ''}
+        </div>
       `;
     }
   },

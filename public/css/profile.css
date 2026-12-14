@@ -557,6 +557,7 @@
 }
 
 .activity-thumbnail {
+  position: relative;
   width: 64px;
   height: 64px;
   border-radius: var(--radius-sm);

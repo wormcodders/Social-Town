@@ -253,6 +253,7 @@ class Lightbox {
     this.content.innerHTML = `
       <div class="lightbox-media-wrap ${animate ? 'animating' : ''} protected-media ${isVideo ? 'has-video' : ''}">
         ${mediaEl}
+        ${window.MediaWatermark ? MediaWatermark.renderHtml(isVideo ? 'media-watermark--video' : '') : ''}
         <div class="media-shield"></div>
         ${fireBurst}
       </div>
@@ -366,12 +367,17 @@ class Lightbox {
     const shareTitle = item.title || item.caption || 'Check out this post on MediaShare';
 
     // Increment share count
-    fetch(`/api/public/media/${item.id}/share`, { method: 'POST' }).catch(() => {});
+    fetch(`/api/public/media/${item.id}/share`, { method: 'POST', credentials: 'include' }).catch(() => {});
     item.share_count = (item.share_count || 0) + 1;
     const shareCountEl = this.content.querySelector('.share-count');
     if (shareCountEl) shareCountEl.textContent = item.share_count;
 
-    // Update tile share count in DOM if present
+    // Update feed card & tile share count in DOM if present
+    const feedCard = document.querySelector(`.ig-feed-card[data-id="${item.id}"]`);
+    if (feedCard) {
+      const feedShares = feedCard.querySelector('.feed-share-btn .action-count');
+      if (feedShares) feedShares.textContent = item.share_count;
+    }
     const tile = document.querySelector(`.ig-media-tile[data-id="${item.id}"]`);
     if (tile) {
       const tileShares = tile.querySelector('.ig-tile-stat[title="Shares"] .stat-val');
@@ -551,6 +557,16 @@ class Lightbox {
     }
   }
 
+  _escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   /**
    * Render comments list
    * @param {Array} comments
@@ -569,12 +585,14 @@ class Lightbox {
       const fallback = (window.Auth && Auth.getInitialsAvatar) ? Auth.getInitialsAvatar(author) : '/placeholder-avatar.jpg';
       const hasCustom = c.avatar_url && !c.avatar_url.includes('default.svg') && !c.avatar_url.includes('placeholder-avatar');
       const avatarSrc = hasCustom ? c.avatar_url : fallback;
+      const safeAuthor = this._escapeHtml(author);
+      const safeText = this._escapeHtml(c.text || c.content || '');
       return `
         <div class="comment-item">
-          <img src="${avatarSrc}" alt="${author}" class="avatar-xs" onerror="this.onerror=null;this.src='${fallback}'" />
+          <img src="${avatarSrc}" alt="${safeAuthor}" class="avatar-xs" onerror="this.onerror=null;this.src='${fallback}'" />
           <div class="comment-body">
-            <span class="comment-author">${author}</span>
-            <p class="comment-text">${c.text || c.content || ''}</p>
+            <span class="comment-author">${safeAuthor}</span>
+            <p class="comment-text">${safeText}</p>
             <span class="comment-date">${this._formatDate(c.created_at)}</span>
           </div>
         </div>
@@ -635,22 +653,51 @@ class Lightbox {
 
       const c = data.comment || {};
       const commentAuthor = c.username || 'Viewer';
+      const safeAuthor = this._escapeHtml(commentAuthor);
+      const safeText = this._escapeHtml(c.text || c.content || text);
       const fallback = (window.Auth && Auth.getInitialsAvatar) ? Auth.getInitialsAvatar(commentAuthor) : '/placeholder-avatar.jpg';
       const hasCustom = c.avatar_url && !c.avatar_url.includes('default.svg') && !c.avatar_url.includes('placeholder-avatar');
       const avatarSrc = hasCustom ? c.avatar_url : fallback;
       const newComment = document.createElement('div');
       newComment.className = 'comment-item new';
       newComment.innerHTML = `
-        <img src="${avatarSrc}" alt="${commentAuthor}" class="avatar-xs" onerror="this.onerror=null;this.src='${fallback}'" />
+        <img src="${avatarSrc}" alt="${safeAuthor}" class="avatar-xs" onerror="this.onerror=null;this.src='${fallback}'" />
         <div class="comment-body">
-          <span class="comment-author">${c.username || 'Viewer'}</span>
-          <p class="comment-text">${c.text || c.content || text}</p>
+          <span class="comment-author">${safeAuthor}</span>
+          <p class="comment-text">${safeText}</p>
           <span class="comment-date">just now</span>
         </div>
       `;
 
       listEl?.prepend(newComment);
       setTimeout(() => newComment.classList.remove('new'), 500);
+
+      // Sync background feed card if present
+      const feedCard = document.querySelector(`.ig-feed-card[data-id="${mediaId}"]`);
+      if (feedCard) {
+        const feedCountEl = feedCard.querySelector('.feed-comment-btn .action-count');
+        if (feedCountEl) feedCountEl.textContent = newCount;
+
+        const viewBtn = feedCard.querySelector('.feed-view-comments-btn');
+        if (viewBtn) {
+          viewBtn.textContent = `View all ${newCount} comments`;
+          viewBtn.classList.toggle('hidden', newCount <= 3);
+        }
+
+        const previewContainer = feedCard.querySelector('.feed-comments-preview');
+        if (previewContainer) {
+          const newRow = document.createElement('div');
+          newRow.className = 'feed-comment-row';
+          newRow.innerHTML = `
+            <img src="${c.avatar_url || '/uploads/avatars/default.svg'}" alt="${safeAuthor}" class="comment-avatar" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'" />
+            <span class="comment-author">${safeAuthor}</span>
+            <span class="comment-text">${safeText}</span>
+          `;
+          previewContainer.prepend(newRow);
+          const rows = previewContainer.querySelectorAll('.feed-comment-row');
+          if (rows.length > 3) rows[rows.length - 1].remove();
+        }
+      }
     } catch (err) {
       input.disabled = false;
       console.error('Comment submission error:', err);
@@ -799,7 +846,7 @@ window.fallbackToBackupVideo = function(mediaId, backupUrl, posterUrl, streamtap
         oncontextmenu="return false;" 
         style="max-width: 100%; max-height: 85vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; display: block; margin: 0 auto;"
       ></video>
-      <div style="position: absolute; bottom: 12px; left: 12px; background: rgba(0,0,0,0.75); color: #10b981; font-size: 11px; padding: 4px 10px; border-radius: 4px; pointer-events: none; backdrop-filter: blur(4px);">
+      <div style="position: absolute; top: 12px; left: 12px; background: rgba(0,0,0,0.75); color: #10b981; font-size: 11px; padding: 4px 10px; border-radius: 4px; pointer-events: none; backdrop-filter: blur(4px);">
         ✓ Playing via Secondary Backup (Catbox)
       </div>
       ${window.renderLightboxMirrorDropdown(mediaId, stId, backupUrl, posterUrl, streamtapeUrl, 'backup')}

@@ -1146,6 +1146,11 @@
       background: #b91c1c;
     }
 
+    .media-item .media-watermark {
+      bottom: 38px;
+      left: 6px;
+    }
+
     /* Media Pagination */
     .media-pagination-container {
       display: flex;
@@ -1716,6 +1721,7 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
+  <script src="/js/components/media-watermark.js"></script>
   <script src="/admin/admin.js?v=2.5"></script>
   <script>
     // Subject Form State
@@ -2487,6 +2493,7 @@
               : `<img src="${item.thumb_url || item.original_url}" alt="">`
             }
             <span class="media-type-badge">${item.type}</span>
+            ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--sm') : ''}
             ${failureBadge}
             ${consistencyBadge}
             <div class="media-item-overlay">
@@ -2659,8 +2666,10 @@
       const isDualFailed = isVideo && !isStreamtapeReady && !isCatboxReady;
 
       let previewHtml = '';
+      const watermarkImg = window.MediaWatermark ? MediaWatermark.renderHtml('') : '';
+      const watermarkVid = window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--video') : '';
       if (isImage) {
-        previewHtml = `<img src="${media.original_url}" alt="${filename}" style="max-width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px;">`;
+        previewHtml = `<div style="position: relative; display: inline-flex; max-width: 100%; border-radius: 8px; overflow: hidden;"><img src="${media.original_url}" alt="${filename}" style="max-width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px; display: block;">${watermarkImg}</div>`;
       } else if (isDualFailed) {
         previewHtml = `
           <div style="width: 100%; background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center;">
@@ -2675,14 +2684,20 @@
         `;
       } else if (catboxUrl) {
         previewHtml = `
-          <video src="${catboxUrl}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 360px; object-fit: contain; background: #000; border-radius: 8px;"></video>
+          <div style="position: relative; width: 100%; border-radius: 8px; overflow: hidden; background: #000;">
+            <video src="${catboxUrl}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 360px; object-fit: contain; background: #000; border-radius: 8px; display: block;"></video>
+            ${watermarkVid}
+          </div>
         `;
       } else if (streamtapeUrl) {
         previewHtml = `
-          <iframe src="${streamtapeUrl}" width="100%" height="320" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; width: 100%; border: none;"></iframe>
+          <div style="position: relative; width: 100%; border-radius: 8px; overflow: hidden; background: #000;">
+            <iframe src="${streamtapeUrl}" width="100%" height="320" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; width: 100%; border: none; display: block;"></iframe>
+            ${watermarkVid}
+          </div>
         `;
       } else {
-        previewHtml = `<video src="${media.original_url}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 360px; object-fit: contain;"></video>`;
+        previewHtml = `<div style="position: relative; width: 100%; border-radius: 8px; overflow: hidden; background: #000;"><video src="${media.original_url}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 360px; object-fit: contain; display: block;"></video>${watermarkVid}</div>`;
       }
 
       modal.innerHTML = `

@@ -3037,6 +3037,8 @@ router.get('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
     enable_pagination: 1,
     card_aspect_ratio: 'portrait',
     show_trending_banner: 1,
+    show_top_notification_bar: 1,
+    top_notification_message: '',
     accent_color: '#e1306c',
     footer_text: '© 2026 MediaShare',
     redirect_links: []
@@ -3060,6 +3062,8 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
     enable_pagination,
     card_aspect_ratio,
     show_trending_banner,
+    show_top_notification_bar,
+    top_notification_message,
     accent_color,
     footer_text,
     redirect_links
@@ -3075,6 +3079,12 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
   const newEnablePagination = enable_pagination !== undefined ? (enable_pagination ? 1 : 0) : (current?.enable_pagination ?? 1);
   const newCardAspect = card_aspect_ratio !== undefined ? String(card_aspect_ratio).trim() : (current?.card_aspect_ratio || 'portrait');
   const newShowTrending = show_trending_banner !== undefined ? (show_trending_banner ? 1 : 0) : (current?.show_trending_banner ?? 1);
+  const newShowTopNotif = show_top_notification_bar !== undefined
+    ? (show_top_notification_bar === true || show_top_notification_bar === 1 || show_top_notification_bar === '1' ? 1 : 0)
+    : (current?.show_top_notification_bar ?? 1);
+  const newTopNotifMsg = top_notification_message !== undefined
+    ? String(top_notification_message).replace(/[\r\n]+/g, ' ').trim().slice(0, 300)
+    : (current?.top_notification_message || '');
   const newAccentColor = accent_color !== undefined ? String(accent_color).trim() : (current?.accent_color || '#e1306c');
   const newFooterText = footer_text !== undefined ? String(footer_text).trim() || '© 2026 MediaShare' : (current?.footer_text || '© 2026 MediaShare');
   const newRedirectLinks = redirect_links !== undefined
@@ -3091,6 +3101,8 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
       enable_pagination = ?,
       card_aspect_ratio = ?,
       show_trending_banner = ?,
+      show_top_notification_bar = ?,
+      top_notification_message = ?,
       accent_color = ?,
       footer_text = ?,
       redirect_links = ?,
@@ -3105,6 +3117,8 @@ router.post('/ui-settings', adminAuth, asyncHandler(async (req, res) => {
     newEnablePagination,
     newCardAspect,
     newShowTrending,
+    newShowTopNotif,
+    newTopNotifMsg,
     newAccentColor,
     newFooterText,
     JSON.stringify(newRedirectLinks)

@@ -2649,6 +2649,7 @@ function renderMediaGrid() {
             </label>
           </div>
           <img src="${thumbnailUrl}" alt="${filename}" loading="lazy" onerror="this.src='/placeholder.png'">
+          ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--sm') : ''}
           ${statusPill}
           <div class="media-type-icon" title="${isImage ? 'Image' : 'Video'}">
             ${isImage ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21,15 16,10 5,21"/></svg>' : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5,3 19,12 5,21 5,3"/></svg>'}
@@ -2920,8 +2921,15 @@ function showMediaDetail(mediaId) {
   const isCatboxOnlyFailed = isVideo && isStreamtapeReady && !isCatboxReady;
 
   let previewHtml = '';
+  const watermarkImg = window.MediaWatermark ? MediaWatermark.renderHtml('') : '';
+  const watermarkVid = window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--video') : '';
   if (isImage) {
-    previewHtml = `<img src="${media.original_url}" alt="${filename}" style="max-width: 100%; max-height: 480px; object-fit: contain; border-radius: 8px;">`;
+    previewHtml = `
+      <div style="position: relative; display: inline-flex; max-width: 100%; border-radius: 8px; overflow: hidden;">
+        <img src="${media.original_url}" alt="${filename}" style="max-width: 100%; max-height: 480px; object-fit: contain; border-radius: 8px; display: block;">
+        ${watermarkImg}
+      </div>
+    `;
   } else if (isDualFailed) {
     previewHtml = `
       <div id="admin-player-container-${media.id}" style="width: 100%; background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative;">
@@ -2955,15 +2963,18 @@ function showMediaDetail(mediaId) {
     if (catboxUrl) {
       previewHtml = `
         <div id="admin-player-container-${media.id}" style="width: 100%; background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center;">
-          <video 
-            id="admin-preview-video" 
-            src="${catboxUrl}" 
-            ${posterUrl ? `poster="${posterUrl}"` : ''} 
-            controls 
-            playsinline 
-            onerror="handleAdminVideoPlaybackError(${media.id}, '${streamtapeUrl ? 'streamtape' : ''}', ${hasLocalBackup})"
-            style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
-          ></video>
+          <div style="position: relative; width: 100%; display: flex; align-items: center; justify-content: center;">
+            <video 
+              id="admin-preview-video" 
+              src="${catboxUrl}" 
+              ${posterUrl ? `poster="${posterUrl}"` : ''} 
+              controls 
+              playsinline 
+              onerror="handleAdminVideoPlaybackError(${media.id}, '${streamtapeUrl ? 'streamtape' : ''}', ${hasLocalBackup})"
+              style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
+            ></video>
+            ${watermarkVid}
+          </div>
           <div style="width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px; gap: 8px;">
             <span style="color: #10b981; font-weight: 500; display: flex; align-items: center; gap: 4px;">
               <span>✓ Default Player: Catbox.moe (Direct MP4)</span>
@@ -2986,7 +2997,10 @@ function showMediaDetail(mediaId) {
     } else if (streamtapeUrl) {
       previewHtml = `
         <div id="admin-player-container-${media.id}" style="width: 100%; background: #000; border-radius: 8px; overflow: hidden;">
-          <iframe src="${streamtapeUrl}" width="100%" height="400" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; display: block; width: 100%; border: none;"></iframe>
+          <div style="position: relative; width: 100%;">
+            <iframe src="${streamtapeUrl}" width="100%" height="400" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; display: block; width: 100%; border: none;"></iframe>
+            ${watermarkVid}
+          </div>
           <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px;">
             <span style="color: #94a3b8;">⚡ Player: Streamtape</span>
             <div style="display: flex; align-items: center; gap: 6px;">
@@ -2999,7 +3013,7 @@ function showMediaDetail(mediaId) {
         </div>
       `;
     } else {
-      previewHtml = `<video src="${media.original_url}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 400px; object-fit: contain;"></video>`;
+      previewHtml = `<div style="position: relative; width: 100%;"><video src="${media.original_url}" ${posterUrl ? `poster="${posterUrl}"` : ''} controls style="width: 100%; max-height: 400px; object-fit: contain; display: block;"></video>${watermarkVid}</div>`;
     }
   }
 
@@ -3251,9 +3265,13 @@ function switchAdminMediaPreview(mediaId, target) {
   const posterUrl = media.thumb_url || '';
   const hasLocalBackup = Boolean(media.local_path && media.local_path.trim());
 
+  const watermarkVid = window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--video') : '';
   if (target === 'streamtape') {
     container.innerHTML = `
-      <iframe src="${streamtapeUrl}" width="100%" height="400" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; display: block; width: 100%; border: none;"></iframe>
+      <div style="position: relative; width: 100%;">
+        <iframe src="${streamtapeUrl}" width="100%" height="400" frameborder="0" allowfullscreen style="border-radius: 8px; background: #000; display: block; width: 100%; border: none;"></iframe>
+        ${watermarkVid}
+      </div>
       <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px;">
         <span style="color: #94a3b8;">⚡ Player: Streamtape</span>
         ${catboxUrl ? `
@@ -3269,16 +3287,19 @@ function switchAdminMediaPreview(mediaId, target) {
     `;
   } else {
     container.innerHTML = `
-      <video 
-        id="admin-preview-video" 
-        src="${catboxUrl}" 
-        ${posterUrl ? `poster="${posterUrl}"` : ''} 
-        controls 
-        autoplay 
-        playsinline 
-        onerror="handleAdminVideoPlaybackError(${mediaId}, '${streamtapeUrl ? 'streamtape' : ''}', ${hasLocalBackup})"
-        style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
-      ></video>
+      <div style="position: relative; width: 100%;">
+        <video 
+          id="admin-preview-video" 
+          src="${catboxUrl}" 
+          ${posterUrl ? `poster="${posterUrl}"` : ''} 
+          controls 
+          autoplay 
+          playsinline 
+          onerror="handleAdminVideoPlaybackError(${mediaId}, '${streamtapeUrl ? 'streamtape' : ''}', ${hasLocalBackup})"
+          style="width: 100%; max-height: 400px; object-fit: contain; background: #000; display: block;"
+        ></video>
+        ${watermarkVid}
+      </div>
       <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(15,23,42,0.9); border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px;">
         <span style="color: #10b981; font-weight: 500; display: flex; align-items: center; gap: 4px;">
           <span>✓ Default Player: Catbox.moe (Direct MP4)</span>
@@ -5098,6 +5119,7 @@ async function loadUISettings() {
     // App Name
     const appNameInput = $('#ui-setting-app-name');
     if (appNameInput) appNameInput.value = s.app_name || 'MediaShare';
+    if (window.MediaWatermark) window.MediaWatermark.setSiteName(s.app_name || 'MediaShare');
 
     // Footer Text
     const footerInput = $('#ui-setting-footer-text');
@@ -5133,6 +5155,12 @@ async function loadUISettings() {
 
     const showTrendingInput = $('#ui-setting-show-trending');
     if (showTrendingInput) showTrendingInput.checked = s.show_trending_banner !== 0;
+
+    const showTopNotifInput = $('#ui-setting-show-top-notif');
+    if (showTopNotifInput) showTopNotifInput.checked = s.show_top_notification_bar !== 0;
+
+    const topNotifMsgInput = $('#ui-setting-top-notif-message');
+    if (topNotifMsgInput) topNotifMsgInput.value = s.top_notification_message || '';
 
     // Redirect Links
     uiRedirectLinks = Array.isArray(s.redirect_links)
@@ -5203,6 +5231,32 @@ function updateLiveBrandingPreview() {
   const iconUrl = $('#ui-setting-icon-url')?.value.trim();
   renderAppIconPreview(iconUrl);
   renderNavbarSimRedirects();
+  updateTopNotifPreview();
+}
+
+function updateTopNotifPreview() {
+  const bar = $('#simTopNotifBar');
+  const textEl = $('#simTopNotifText');
+  const hiddenNote = $('#simTopNotifHiddenNote');
+  if (!bar || !textEl) return;
+
+  const enabled = $('#ui-setting-show-top-notif')?.checked !== false;
+  const msg = $('#ui-setting-top-notif-message')?.value.trim() || '';
+  const accent = $('#ui-setting-accent-color')?.value || '#e1306c';
+
+  bar.style.boxShadow = `inset 0 2px 0 ${accent}`;
+  const icon = bar.querySelector('.fa-bullhorn');
+  if (icon) icon.style.color = accent;
+
+  if (enabled && msg) {
+    textEl.textContent = msg;
+    bar.style.opacity = '1';
+    if (hiddenNote) hiddenNote.style.display = 'none';
+  } else {
+    textEl.textContent = msg || 'No notification message set yet';
+    bar.style.opacity = '0.45';
+    if (hiddenNote) hiddenNote.style.display = 'block';
+  }
 }
 
 function renderNavbarSimRedirects() {
@@ -5454,6 +5508,7 @@ function selectAccentColor(color, btnElement) {
 
   const simIcon = $('#simAppIconBox');
   if (simIcon) simIcon.style.color = color;
+  updateTopNotifPreview();
 }
 
 function highlightPresetButton(presetName) {
@@ -5523,6 +5578,8 @@ async function saveUISettings() {
       card_aspect_ratio: $('#ui-setting-card-aspect')?.value || 'portrait',
       enable_pagination: $('#ui-setting-enable-pagination')?.checked ? 1 : 0,
       show_trending_banner: $('#ui-setting-show-trending')?.checked ? 1 : 0,
+      show_top_notification_bar: $('#ui-setting-show-top-notif')?.checked ? 1 : 0,
+      top_notification_message: $('#ui-setting-top-notif-message')?.value.trim() || '',
       accent_color: $('#ui-setting-accent-color')?.value || '#e1306c',
       footer_text: $('#ui-setting-footer-text')?.value.trim() || '© 2026 MediaShare',
       redirect_links: uiRedirectLinks
@@ -5535,6 +5592,9 @@ async function saveUISettings() {
 
     if (res && res.success) {
       showToast('UI & Dashboard Settings successfully saved!', 'success');
+      if (window.MediaWatermark) {
+        window.MediaWatermark.setSiteName(res.settings?.app_name || payload.app_name || 'MediaShare');
+      }
       try {
         localStorage.setItem('ui_settings', JSON.stringify(res.settings));
       } catch (e) {}

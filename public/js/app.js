@@ -113,7 +113,7 @@ function renderMediaCard(media, index, mediaArray) {
   };
 
   card.innerHTML = `
-    <div class="card-thumb">
+    <div class="card-thumb" style="position: relative;">
       ${thumbSrc && !thumbSrc.includes('streamtape')
         ? `<img src="${thumbSrc}" alt="${escapeHtml(media.title || 'Media')}" loading="lazy" style="width:100%;height:100%;object-fit:cover;">`
         : ''
@@ -124,6 +124,7 @@ function renderMediaCard(media, index, mediaArray) {
            </div>`
         : (!thumbSrc ? `<img src="/uploads/avatars/default.svg" alt="Placeholder" style="width:100%;height:100%;object-fit:cover;">` : '')
       }
+      ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--sm') : ''}
       <div class="card-overlay">
         <span class="card-overlay-stat">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>

@@ -228,8 +228,9 @@
       const subjectSlug = like.subject_slug || '';
       return `
         <a href="/s/${subjectSlug}?media=${like.media_id}" class="activity-item">
-          <div class="activity-thumbnail">
+          <div class="activity-thumbnail protected-media">
             <img src="${thumb}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
+            ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--xs') : ''}
           </div>
           <div class="activity-details">
             <span class="activity-subject">${escapeHtml(subjectName)}</span>
@@ -264,10 +265,11 @@
       const subjectSlug = comment.subject_slug || '';
       return `
         <div class="activity-item comment-item" data-comment-id="${comment.id}">
-          <div class="activity-thumbnail">
+          <div class="activity-thumbnail protected-media">
             <a href="/s/${subjectSlug}?media=${comment.media_id}">
               <img src="${thumb}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
             </a>
+            ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--xs') : ''}
           </div>
           <div class="activity-details">
             <a href="/s/${subjectSlug}?media=${comment.media_id}" class="activity-subject">

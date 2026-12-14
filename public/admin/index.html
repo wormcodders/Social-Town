@@ -1831,6 +1831,51 @@
                 </p>
               </div>
             </div>
+
+            <!-- Card 4: Dashboard Top Notification Bar -->
+            <div class="card ui-settings-card ui-redirect-links-card">
+              <div class="card-header">
+                <div class="card-icon-badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b;">
+                  <i class="fas fa-bullhorn" style="font-size: 1.15rem;"></i>
+                </div>
+                <div>
+                  <h3 class="card-title">Top Notification Bar (Dashboard Only)</h3>
+                  <p class="card-desc">Display a thin dismissible announcement bar across the top of the dashboards with a cross button to close it.</p>
+                </div>
+              </div>
+
+              <div class="card-body">
+                <div class="toggle-control-list">
+                  <label class="toggle-control-row">
+                    <div class="toggle-info">
+                      <span class="toggle-title">Enable Top Notification Bar</span>
+                      <span class="toggle-desc">Displayed at the top of dashboard views until a user clicks &times; to dismiss it.</span>
+                    </div>
+                    <input type="checkbox" id="ui-setting-show-top-notif" class="toggle-checkbox" checked onchange="updateTopNotifPreview()">
+                  </label>
+                </div>
+
+                <div class="form-group" style="margin-top: 1.25rem;">
+                  <label for="ui-setting-top-notif-message" class="form-label">Notification Message</label>
+                  <input type="text" id="ui-setting-top-notif-message" class="form-input" maxlength="300" placeholder="e.g. Welcome! New creator profiles and videos are added daily." oninput="updateTopNotifPreview()">
+                  <p class="form-hint">Shown on the main &amp; user dashboards only (not on profile, subject, or login pages). Leave empty to hide; changing the text re-shows it to users who dismissed older notices.</p>
+                </div>
+
+                <div class="live-navbar-preview-card" style="margin-top: 1.25rem;">
+                  <span class="preview-tag">Top Bar Live Preview</span>
+                  <div id="simTopNotifBar" style="margin-top: 8px; position: relative; min-height: 32px; padding: 6px 36px; border-radius: 6px; background: linear-gradient(90deg, #0d111a 0%, #1e1426 50%, #0d111a 100%); box-shadow: inset 0 2px 0 #e1306c; border: 1px solid rgba(255,255,255,0.12); color: #f8fafc; font-size: 0.8rem; font-weight: 500; display: flex; align-items: center; justify-content: center; text-align: center;">
+                    <span style="display: inline-flex; align-items: center; gap: 7px;">
+                      <i class="fas fa-bullhorn" style="color: #e1306c; font-size: 0.75rem;"></i>
+                      <span id="simTopNotifText">Preview message will appear here</span>
+                    </span>
+                    <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; border-radius: 50%; background: rgba(255,255,255,0.1); color: #cbd5e1; display: inline-flex; align-items: center; justify-content: center; font-size: 0.7rem;" aria-hidden="true">
+                      <i class="fas fa-times"></i>
+                    </span>
+                  </div>
+                  <p id="simTopNotifHiddenNote" class="form-hint" style="display: none; margin-top: 6px; color: #94a3b8;">Bar is currently hidden on dashboards (either disabled or message is blank).</p>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -2247,6 +2292,7 @@
     </div>
   </div>
 
+  <script src="/js/components/media-watermark.js"></script>
   <script src="/admin/admin.js?v=2.8"></script>
 </body>
 </html>

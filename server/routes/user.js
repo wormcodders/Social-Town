@@ -394,6 +394,7 @@ const handleDeleteUserComment = asyncHandler(async (req, res) => {
   }
 
   await dbRun('DELETE FROM comments WHERE id = ?', [commentId]);
+  invalidateCache('public:trending_banner');
   res.json({ success: true, message: 'Comment deleted successfully' });
 });
 
@@ -414,11 +415,13 @@ router.get('/media/:id/comments', asyncHandler(async (req, res) => {
   }
 
   const comments = await dbAll(`
-    SELECT c.id, c.content, c.created_at, u.id as user_id, u.username,  u.avatar_url
+    SELECT c.id, c.content, c.content as text, c.created_at, c.user_id,
+      COALESCE(u.username, c.guest_name, 'Viewer') as username,
+      COALESCE(u.avatar_url, '/uploads/avatars/default.svg') as avatar_url
     FROM comments c
-    JOIN users u ON u.id = c.user_id
+    LEFT JOIN users u ON u.id = c.user_id
     WHERE c.media_id = ?
-    ORDER BY c.created_at DESC
+    ORDER BY c.created_at DESC, c.id DESC
     LIMIT ? OFFSET ?
   `, [mediaId, limit, offset]);
 
@@ -504,6 +507,7 @@ const handleUserComment = asyncHandler(async (req, res) => {
   );
 
   const commentId = result.lastID;
+  invalidateCache('public:trending_banner');
   const countRow = await dbGet('SELECT COUNT(*) as count FROM comments WHERE media_id = ?', [mediaId]);
 
   const comment = {
@@ -543,6 +547,7 @@ router.delete('/media/:id/comment/:commentId', userAuth, asyncHandler(async (req
   }
 
   await dbRun('DELETE FROM comments WHERE id = ?', [commentId]);
+  invalidateCache('public:trending_banner');
 
   res.json({ message: 'Comment deleted successfully' });
 }));
@@ -798,6 +803,7 @@ router.post('/media/:id/like', optionalAuth, asyncHandler(async (req, res) => {
     'INSERT INTO likes (user_id, session_id, media_id) VALUES (?, ?, ?)',
     [userId, sessionId, mediaId]
   );
+  invalidateCache('public:trending_banner');
 
   const likeCount = await dbGet('SELECT COUNT(*) as count FROM likes WHERE media_id = ?', [mediaId]);
 
@@ -824,6 +830,7 @@ router.delete('/media/:id/like', optionalAuth, asyncHandler(async (req, res) => 
   } else if (sessionId) {
     await dbRun('DELETE FROM likes WHERE session_id = ? AND media_id = ?', [sessionId, mediaId]);
   }
+  invalidateCache('public:trending_banner');
 
   const likeCount = await dbGet('SELECT COUNT(*) as count FROM likes WHERE media_id = ?', [mediaId]);
 
@@ -1854,9 +1861,66 @@ router.get('/feed', userAuth, asyncHandler(async (req, res) => {
   ]);
 
   const totalCount = Number(total?.count || 0);
+  const mediaIds = media.map(m => m.id);
+  const commentsMap = {};
+
+  if (mediaIds.length > 0) {
+    const mediaPlaceholders = mediaIds.map(() => '?').join(',');
+    const commentsRows = await dbAll(`
+      SELECT id, media_id, content, text, created_at, username, avatar_url
+      FROM (
+        SELECT c.id, c.media_id, c.content, c.content as text, c.created_at,
+               COALESCE(u.username, c.guest_name, 'Viewer') as username,
+               COALESCE(u.avatar_url, '/uploads/avatars/default.svg') as avatar_url,
+               ROW_NUMBER() OVER (PARTITION BY c.media_id ORDER BY c.created_at DESC, c.id DESC) as rn
+        FROM comments c
+        LEFT JOIN users u ON u.id = c.user_id
+        WHERE c.media_id IN (${mediaPlaceholders})
+      ) t
+      WHERE rn <= 3
+      ORDER BY created_at DESC, id DESC
+    `, mediaIds);
+
+    for (const c of commentsRows || []) {
+      if (!commentsMap[c.media_id]) commentsMap[c.media_id] = [];
+      commentsMap[c.media_id].push(c);
+    }
+  }
+
+  const formattedMedia = media.map(m => {
+    const isEmbed = (u) => u && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(u);
+    let finalUrl = m.original_url || '';
+    let finalStreamtapeUrl = m.streamtape_url || '';
+    const stIdMatch = String(finalUrl).match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/i) ||
+                      String(finalStreamtapeUrl).match(/(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)\/(?:e|v)\/([a-zA-Z0-9_-]+)/i) ||
+                      (m.streamtape_id ? [null, m.streamtape_id] : null);
+    const resolvedStId = stIdMatch && stIdMatch[1] ? stIdMatch[1] : (m.streamtape_id || '');
+    if (resolvedStId) {
+      finalStreamtapeUrl = `https://streamta.pe/e/${resolvedStId}`;
+      if (finalUrl.includes('streamtape')) {
+        finalUrl = finalStreamtapeUrl;
+      }
+    }
+    const cleanThumb = (!isEmbed(m.thumb_url) && m.thumb_url && !/\.(mp4|webm|mov)$/i.test(m.thumb_url))
+      ? m.thumb_url
+      : (m.type === 'image' && !isEmbed(finalUrl) ? finalUrl : '');
+
+    return {
+      ...m,
+      original_url: finalUrl,
+      streamtape_id: resolvedStId,
+      streamtape_url: finalStreamtapeUrl,
+      thumb_url: cleanThumb,
+      like_count: Number(m.like_count || 0),
+      comment_count: Number(m.comment_count || 0),
+      share_count: Number(m.share_count || 0),
+      liked_by_me: Boolean(m.liked_by_me),
+      recent_comments: commentsMap[m.id] || []
+    };
+  });
 
   res.json({
-    media,
+    media: formattedMedia,
     followed_subjects: followedSubjects,
     seed,
     pagination: {
@@ -1864,7 +1928,7 @@ router.get('/feed', userAuth, asyncHandler(async (req, res) => {
       limit,
       total: totalCount,
       pages: Math.ceil(totalCount / limit),
-      has_more: (offset + media.length) < totalCount
+      has_more: (offset + formattedMedia.length) < totalCount
     }
   });
 }));
@@ -1907,7 +1971,7 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
   let orderBy = 's.created_at DESC';
   if (sort === 'most_followed') orderBy = 'follower_count DESC, s.created_at DESC';
   else if (sort === 'most_liked') orderBy = 'total_likes DESC, s.created_at DESC';
-  else if (sort === 'trending') orderBy = 'likes_24h DESC, total_likes DESC, s.created_at DESC';
+  else if (sort === 'trending') orderBy = 'engagement_24h DESC, total_engagement DESC, s.created_at DESC';
   else if (sort === 'alpha_asc' || sort === 'a-z') orderBy = 's.name ASC';
   else if (sort === 'alpha_desc' || sort === 'z-a') orderBy = 's.name DESC';
   else if (sort === 'new') orderBy = 's.created_at DESC';
@@ -1938,7 +2002,7 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
   }
 
   let paginationSql = '';
-  const queryParams = [...params, req.user.id];
+  const queryParams = [req.user.id, ...params];
   if (numLimit > 0) {
     paginationSql = ' LIMIT ? OFFSET ?';
     queryParams.push(numLimit, offset);
@@ -1946,7 +2010,11 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
 
   const subjects = await dbAll(`
     WITH media_stats AS (
-      SELECT subject_id, COUNT(*) as media_count FROM media GROUP BY subject_id
+      SELECT subject_id,
+        COUNT(*) as media_count,
+        COALESCE(SUM(share_count), 0) as total_shares
+      FROM media
+      GROUP BY subject_id
     ),
     follow_stats AS (
       SELECT subject_id, COUNT(*) as follower_count FROM subject_follows GROUP BY subject_id
@@ -1958,6 +2026,20 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
       FROM likes l
       JOIN media m ON m.id = l.media_id
       GROUP BY m.subject_id
+    ),
+    comment_stats AS (
+      SELECT m.subject_id,
+        COUNT(*) as total_comments,
+        SUM(CASE WHEN c.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as comments_24h
+      FROM comments c
+      JOIN media m ON m.id = c.media_id
+      GROUP BY m.subject_id
+    ),
+    share_stats_24h AS (
+      SELECT sh.subject_id,
+        SUM(CASE WHEN sh.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as shares_24h
+      FROM media_shares sh
+      GROUP BY sh.subject_id
     )
     SELECT ${getSubjectCardColumns('s')},
       u.username as creator_username,
@@ -1965,6 +2047,10 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
       COALESCE(fs.follower_count, 0) as follower_count,
       COALESCE(ls.total_likes, 0) as total_likes,
       COALESCE(ls.likes_24h, 0) as likes_24h,
+      COALESCE(cs.comments_24h, 0) as comments_24h,
+      COALESCE(shs.shares_24h, 0) as shares_24h,
+      (COALESCE(ls.likes_24h, 0) + COALESCE(cs.comments_24h, 0) + COALESCE(shs.shares_24h, 0)) as engagement_24h,
+      (COALESCE(ls.total_likes, 0) + COALESCE(cs.total_comments, 0) + COALESCE(ms.total_shares, 0)) as total_engagement,
       EXISTS(SELECT 1 FROM subject_follows sf WHERE sf.subject_id = s.id AND sf.user_id = ?) as is_following,
       COUNT(*) OVER() as full_count
     FROM subjects s
@@ -1972,6 +2058,8 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
     LEFT JOIN media_stats ms ON ms.subject_id = s.id
     LEFT JOIN follow_stats fs ON fs.subject_id = s.id
     LEFT JOIN like_stats ls ON ls.subject_id = s.id
+    LEFT JOIN comment_stats cs ON cs.subject_id = s.id
+    LEFT JOIN share_stats_24h shs ON shs.subject_id = s.id
     WHERE ${whereClauses.join(' AND ')}
     ORDER BY ${orderBy}
     ${paginationSql}
@@ -1995,6 +2083,9 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
     s.follower_count = Number(s.follower_count || 0);
     s.total_likes = Number(s.total_likes || 0);
     s.likes_24h = Number(s.likes_24h || 0);
+    s.comments_24h = Number(s.comments_24h || 0);
+    s.shares_24h = Number(s.shares_24h || 0);
+    s.engagement_24h = Number(s.engagement_24h || 0);
     s.preview_media = previewMap[s.id] || [];
     delete s.full_count;
   }

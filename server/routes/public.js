@@ -32,6 +32,8 @@ router.get('/ui-settings', asyncHandler(async (req, res) => {
     enable_pagination: 1,
     card_aspect_ratio: 'portrait',
     show_trending_banner: 1,
+    show_top_notification_bar: 1,
+    top_notification_message: '',
     accent_color: '#e1306c',
     footer_text: '© 2026 MediaShare',
     redirect_links: []
@@ -70,13 +72,15 @@ router.get('/me', optionalAuth, asyncHandler(async (req, res) => {
   res.json({ user });
 }));
 
-// GET /api/public/subjects/trending-banner - 20 most liked subjects in past 24h
+// GET /api/public/subjects/trending-banner - 20 most engaging subjects in past 24h (likes + comments + shares)
 router.get('/subjects/trending-banner', asyncHandler(async (req, res) => {
   try {
     const formatted = await getOrSetCache('public:trending_banner', 15000, async () => {
       const subjects = await dbAll(`
         WITH media_counts AS (
-          SELECT subject_id, COUNT(*) as media_count
+          SELECT subject_id,
+            COUNT(*) as media_count,
+            COALESCE(SUM(share_count), 0) as total_shares
           FROM media
           GROUP BY subject_id
         ),
@@ -87,31 +91,68 @@ router.get('/subjects/trending-banner', asyncHandler(async (req, res) => {
           FROM likes l
           JOIN media m ON m.id = l.media_id
           GROUP BY m.subject_id
+        ),
+        comment_stats AS (
+          SELECT m.subject_id,
+            COUNT(*) as total_comments,
+            SUM(CASE WHEN c.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as comments_24h
+          FROM comments c
+          JOIN media m ON m.id = c.media_id
+          GROUP BY m.subject_id
+        ),
+        share_stats_24h AS (
+          SELECT sh.subject_id,
+            SUM(CASE WHEN sh.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as shares_24h
+          FROM media_shares sh
+          GROUP BY sh.subject_id
         )
         SELECT
           s.id, s.name, s.slug, s.avatar_url, s.bio, s.country, s.age,
           COALESCE(ls.likes_24h, 0) as likes_24h,
+          COALESCE(cs.comments_24h, 0) as comments_24h,
+          COALESCE(shs.shares_24h, 0) as shares_24h,
+          (COALESCE(ls.likes_24h, 0) + COALESCE(cs.comments_24h, 0) + COALESCE(shs.shares_24h, 0)) as engagement_24h,
           COALESCE(ls.total_likes, 0) as total_likes,
+          COALESCE(cs.total_comments, 0) as total_comments,
+          COALESCE(mc.total_shares, 0) as total_shares,
+          (COALESCE(ls.total_likes, 0) + COALESCE(cs.total_comments, 0) + COALESCE(mc.total_shares, 0)) as total_engagement,
           COALESCE(mc.media_count, 0) as media_count
         FROM subjects s
         LEFT JOIN media_counts mc ON mc.subject_id = s.id
         LEFT JOIN like_stats ls ON ls.subject_id = s.id
+        LEFT JOIN comment_stats cs ON cs.subject_id = s.id
+        LEFT JOIN share_stats_24h shs ON shs.subject_id = s.id
         WHERE s.is_active = 1
-        ORDER BY likes_24h DESC, total_likes DESC, s.created_at DESC
+        ORDER BY engagement_24h DESC, total_engagement DESC, s.created_at DESC
         LIMIT 20
       `);
 
-      return subjects.map(s => ({
-        id: s.id,
-        name: s.name,
-        slug: s.slug,
-        avatar_url: s.avatar_url || '',
-        bio: s.bio || '',
-        country: s.country || '',
-        age: s.age || null,
-        like_count: Number(s.likes_24h) > 0 ? Number(s.likes_24h) : Number(s.total_likes || 0),
-        media_count: Number(s.media_count || 0)
-      }));
+      return subjects.map(s => {
+        const likes24h = Number(s.likes_24h || 0);
+        const comments24h = Number(s.comments_24h || 0);
+        const shares24h = Number(s.shares_24h || 0);
+        const engagement24h = likes24h + comments24h + shares24h;
+        return {
+          id: s.id,
+          name: s.name,
+          slug: s.slug,
+          avatar_url: s.avatar_url || '',
+          bio: s.bio || '',
+          country: s.country || '',
+          age: s.age || null,
+          likes_24h: likes24h,
+          comments_24h: comments24h,
+          shares_24h: shares24h,
+          engagement_24h: engagement24h,
+          trending_count_24h: engagement24h,
+          total_likes: Number(s.total_likes || 0),
+          total_comments: Number(s.total_comments || 0),
+          total_shares: Number(s.total_shares || 0),
+          total_engagement: Number(s.total_engagement || 0),
+          like_count: engagement24h,
+          media_count: Number(s.media_count || 0)
+        };
+      });
     });
 
     res.json({ subjects: formatted });
@@ -193,7 +234,7 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
     } else if (sort === 'most_liked') {
       orderBy = 'total_likes DESC, s.created_at DESC';
     } else if (sort === 'trending') {
-      orderBy = 'likes_24h DESC, total_likes DESC, s.created_at DESC';
+      orderBy = 'engagement_24h DESC, total_engagement DESC, s.created_at DESC';
     } else if (sort === 'alpha_asc' || sort === 'a-z') {
       orderBy = 's.name ASC';
     } else if (sort === 'alpha_desc' || sort === 'z-a') {
@@ -204,7 +245,11 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
 
     const subjects = await dbAll(`
       WITH media_stats AS (
-        SELECT subject_id, COUNT(*) as media_count FROM media GROUP BY subject_id
+        SELECT subject_id,
+          COUNT(*) as media_count,
+          COALESCE(SUM(share_count), 0) as total_shares
+        FROM media
+        GROUP BY subject_id
       ),
       follow_stats AS (
         SELECT subject_id, COUNT(*) as follower_count FROM subject_follows GROUP BY subject_id
@@ -216,6 +261,20 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
         FROM likes l
         JOIN media m ON m.id = l.media_id
         GROUP BY m.subject_id
+      ),
+      comment_stats AS (
+        SELECT m.subject_id,
+          COUNT(*) as total_comments,
+          SUM(CASE WHEN c.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as comments_24h
+        FROM comments c
+        JOIN media m ON m.id = c.media_id
+        GROUP BY m.subject_id
+      ),
+      share_stats_24h AS (
+        SELECT sh.subject_id,
+          SUM(CASE WHEN sh.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as shares_24h
+        FROM media_shares sh
+        GROUP BY sh.subject_id
       )
       SELECT
         ${getSubjectCardColumns('s')},
@@ -224,6 +283,10 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
         COALESCE(fs.follower_count, 0) as follower_count,
         COALESCE(ls.total_likes, 0) as total_likes,
         COALESCE(ls.likes_24h, 0) as likes_24h,
+        COALESCE(cs.comments_24h, 0) as comments_24h,
+        COALESCE(shs.shares_24h, 0) as shares_24h,
+        (COALESCE(ls.likes_24h, 0) + COALESCE(cs.comments_24h, 0) + COALESCE(shs.shares_24h, 0)) as engagement_24h,
+        (COALESCE(ls.total_likes, 0) + COALESCE(cs.total_comments, 0) + COALESCE(ms.total_shares, 0)) as total_engagement,
         EXISTS(SELECT 1 FROM subject_follows sf WHERE sf.subject_id = s.id AND sf.user_id = ?) as is_following,
         COUNT(*) OVER() as full_count
       FROM subjects s
@@ -231,10 +294,12 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
       LEFT JOIN media_stats ms ON ms.subject_id = s.id
       LEFT JOIN follow_stats fs ON fs.subject_id = s.id
       LEFT JOIN like_stats ls ON ls.subject_id = s.id
+      LEFT JOIN comment_stats cs ON cs.subject_id = s.id
+      LEFT JOIN share_stats_24h shs ON shs.subject_id = s.id
       ${whereClause}
       ORDER BY ${orderBy}
       LIMIT ? OFFSET ?
-    `, [...params, userId, limitNum, offset]);
+    `, [userId, ...params, limitNum, offset]);
 
     // Determine exact total count (only query separately if requested page is past the end)
     let totalCount = 0;
@@ -283,6 +348,9 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
       like_count: Number(s.total_likes || 0),
       total_likes: Number(s.total_likes || 0),
       likes_24h: Number(s.likes_24h || 0),
+      comments_24h: Number(s.comments_24h || 0),
+      shares_24h: Number(s.shares_24h || 0),
+      engagement_24h: Number(s.engagement_24h || 0),
       avatar_url: s.avatar_url || '',
       is_featured: s.is_featured,
       is_active: s.is_active,
@@ -755,6 +823,7 @@ async function handlePublicAddComment(req, res) {
     );
 
     const commentId = result.lastID;
+    invalidateCache('public:trending_banner');
     const countRow = await dbGet('SELECT COUNT(*) as count FROM comments WHERE media_id = ?', [id]);
 
     const createdComment = {
@@ -812,16 +881,45 @@ router.post('/subjects/:id/view', optionalAuth, asyncHandler(async (req, res) =>
   }
 }));
 
-// POST /api/public/media/:id/share - increment share count
-router.post('/media/:id/share', asyncHandler(async (req, res) => {
+// POST /api/public/media/:id/share - increment share count and log 24h share event
+router.post('/media/:id/share', optionalAuth, asyncHandler(async (req, res) => {
   try {
     const { id } = req.params;
+    const media = await dbGet('SELECT id, subject_id FROM media WHERE id = ?', [id]);
+    if (!media) {
+      return res.status(404).json({ error: 'Media not found' });
+    }
     await dbRun('UPDATE media SET share_count = share_count + 1 WHERE id = ?', [id]);
+    await dbRun(
+      'INSERT INTO media_shares (subject_id, media_id, user_id, session_id) VALUES (?, ?, ?, ?)',
+      [media.subject_id, media.id, req.user?.id || null, req.cookies?.viewer_id || '']
+    );
+    invalidateCache('public:trending_banner');
     const row = await dbGet('SELECT share_count FROM media WHERE id = ?', [id]);
-    res.json({ success: true, share_count: row?.share_count || 1 });
+    res.json({ success: true, share_count: Number(row?.share_count || 1) });
   } catch (err) {
     console.error('Error recording share:', err);
     res.status(500).json({ error: 'Failed to record share' });
+  }
+}));
+
+// POST /api/public/subjects/:id/share - log 24h profile share event
+router.post('/subjects/:id/share', optionalAuth, asyncHandler(async (req, res) => {
+  try {
+    const { id } = req.params;
+    const subject = await dbGet('SELECT id FROM subjects WHERE id = ?', [id]);
+    if (!subject) {
+      return res.status(404).json({ error: 'Subject not found' });
+    }
+    await dbRun(
+      'INSERT INTO media_shares (subject_id, media_id, user_id, session_id) VALUES (?, NULL, ?, ?)',
+      [subject.id, req.user?.id || null, req.cookies?.viewer_id || '']
+    );
+    invalidateCache('public:trending_banner');
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error recording subject share:', err);
+    res.status(500).json({ error: 'Failed to record subject share' });
   }
 }));
 

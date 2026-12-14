@@ -76,6 +76,7 @@ class HomePage {
       if (res.ok) {
         const data = await res.json();
         if (data.settings) {
+          if (window.MediaWatermark) window.MediaWatermark._fetchedFromServer = true;
           this.applyUISettings(data.settings);
           try {
             localStorage.setItem('ui_settings', JSON.stringify(data.settings));
@@ -95,6 +96,10 @@ class HomePage {
       document.title = `${s.app_name} — Profiles & Media`;
       const logoText = document.querySelector('.logo span');
       if (logoText) logoText.textContent = s.app_name;
+    }
+
+    if (window.MediaWatermark) {
+      window.MediaWatermark.setSiteName(s.app_name || 'MediaShare');
     }
 
     // App Icon
@@ -138,8 +143,15 @@ class HomePage {
     const banner = document.getElementById('trending-fire-section');
     if (banner && s.show_trending_banner === 0) {
       banner.style.display = 'none';
+      document.body.classList.add('no-trending-banner');
     } else if (banner && s.show_trending_banner !== 0) {
       banner.style.display = 'block';
+      document.body.classList.remove('no-trending-banner');
+    }
+
+    // Thin Top Notification Bar (Dashboard Only)
+    if (window.TopNotificationBar) {
+      window.TopNotificationBar.apply(s);
     }
 
     // Footer Text
@@ -236,7 +248,15 @@ class HomePage {
       }
 
       // Render items (duplicate array for infinite CSS marquee scroll)
-      const renderItem = (s) => `
+      const renderItem = (s) => {
+        const likes24h = Number(s.likes_24h || 0);
+        const comments24h = Number(s.comments_24h || 0);
+        const shares24h = Number(s.shares_24h || 0);
+        const engagement24h = Number(
+          s.trending_count_24h ?? s.engagement_24h ?? s.like_count ?? (likes24h + comments24h + shares24h)
+        ) || 0;
+        const badgeTitle = `${engagement24h} interactions in 24h (${likes24h} likes, ${comments24h} comments, ${shares24h} shares)`;
+        return `
         <a href="/s/${s.slug}" class="trending-item" title="${this.escapeHtml(s.name)} (@${s.slug})">
           <div class="trending-avatar-box">
             ${s.avatar_url ? `
@@ -246,14 +266,15 @@ class HomePage {
                 <i class="fas fa-user"></i>
               </div>
             `}
-            <div class="trending-fire-badge" title="${s.likes_24h || s.total_likes || 0} likes in 24h">
+            <div class="trending-fire-badge" title="${badgeTitle}">
               <span>🔥</span>
-              <span>${this.formatCount(s.likes_24h !== undefined ? s.likes_24h : (s.total_likes || 0))}</span>
+              <span>${this.formatCount(engagement24h)}</span>
             </div>
           </div>
           <span class="trending-item-name">${this.escapeHtml(s.name)}</span>
         </a>
       `;
+      };
 
       const itemsHtml = this.trendingSubjects.map(renderItem).join('');
 
@@ -537,9 +558,10 @@ class HomePage {
         const thumb = item.thumb_url || item.thumbnail_url || item.original_url || item.url;
         const isVideo = item.type === 'video';
         previewHtml += `
-          <div class="preview-thumb">
+          <div class="preview-thumb protected-media">
             <img src="${thumb}" alt="${this.escapeHtml(item.caption || subject.name)}" loading="lazy" onerror="this.onerror=null;this.src='/uploads/avatars/default.svg'">
             ${isVideo ? '<span class="preview-thumb-video-badge"><i class="fas fa-play"></i></span>' : ''}
+            ${window.MediaWatermark ? MediaWatermark.renderHtml('media-watermark--xs') : ''}
           </div>
         `;
       } else {
