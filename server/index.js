@@ -1,3 +1,6 @@
+if (!process.env.VIPS_CONCURRENCY) {
+  process.env.VIPS_CONCURRENCY = '1';
+}
 const express = require('express');
 const helmet = require('helmet');
 const cookieParser = require('cookie-parser');

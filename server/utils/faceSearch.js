@@ -11,10 +11,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const Busboy = require('busboy');
-const sharp = require('sharp');
 const { dbAll, getActiveEngine, withPgClient } = require('../db');
 const aiService = require('./aiService');
-const { isValidImageType } = require('./upload');
 const { fetchHydratedSubjectCardsByIds } = require('./queryHelpers');
 const { resolveClientIp } = require('./trafficAnalytics');
 
@@ -37,9 +35,44 @@ const RATE_LIMITS = {
 };
 const rateBuckets = new Map();
 
+const VALID_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/bmp',
+  'image/tiff',
+]);
+
 const VALID_IMAGE_EXTS = new Set([
   '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp', '.tiff'
 ]);
+
+function isValidImageMime(mimetype) {
+  return VALID_IMAGE_MIMES.has(String(mimetype || '').toLowerCase());
+}
+
+function getSharp() {
+  if (!process.env.VIPS_CONCURRENCY) {
+    process.env.VIPS_CONCURRENCY = '1';
+  }
+  const sharp = require('sharp');
+  if (typeof sharp.concurrency === 'function') sharp.concurrency(1);
+  if (typeof sharp.cache === 'function') sharp.cache(false);
+  return sharp;
+}
+
+function detectImageByMagicBytes(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return '.png';
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return '.webp';
+  if (buf.toString('ascii', 0, 4) === 'GIF8') return '.gif';
+  return null;
+}
 
 function pruneExpiredCache() {
   const now = Date.now();
@@ -200,7 +233,7 @@ function parseMultipartFaceRequest(req) {
       const mimeType = (info?.mimeType || '').toLowerCase().split(';')[0].trim();
       const ext = path.extname(filename).toLowerCase();
 
-      if (!isValidImageType(mimeType) && !VALID_IMAGE_EXTS.has(ext)) {
+      if (!isValidImageMime(mimeType) && !VALID_IMAGE_EXTS.has(ext)) {
         invalidFileError = createHttpError(400, 'Invalid image format. Please upload a JPG, PNG, WebP, GIF, or HEIC image.');
         file.resume();
         return;
@@ -482,22 +515,39 @@ async function searchProfilesByEmbedding(queryEmbedding, options = {}) {
 
 async function normalizeAndExtractEmbedding(rawBuffer) {
   let normalizedBuffer;
+  let ext = '.jpg';
+  let sharpLib = null;
   try {
-    const meta = await sharp(rawBuffer).metadata();
-    if (!meta || !meta.width || !meta.height) {
-      throw new Error('Unrecognized image data');
-    }
-    normalizedBuffer = await sharp(rawBuffer)
-      .rotate()
-      .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
-      .flatten({ background: { r: 255, g: 255, b: 255 } })
-      .jpeg({ quality: 90, mozjpeg: true })
-      .toBuffer();
-  } catch (err) {
-    throw createHttpError(400, 'Could not read image file. Please upload a valid photo.');
+    sharpLib = getSharp();
+  } catch (sharpLoadErr) {
+    console.warn('[FaceSearch] sharp unavailable, falling back to magic-byte validation:', sharpLoadErr.message);
   }
 
-  const tmpPath = path.join(os.tmpdir(), `face-search-${crypto.randomUUID()}.jpg`);
+  if (sharpLib) {
+    try {
+      const meta = await sharpLib(rawBuffer).metadata();
+      if (!meta || !meta.width || !meta.height) {
+        throw new Error('Unrecognized image data');
+      }
+      normalizedBuffer = await sharpLib(rawBuffer)
+        .rotate()
+        .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
+        .flatten({ background: { r: 255, g: 255, b: 255 } })
+        .jpeg({ quality: 90, mozjpeg: true })
+        .toBuffer();
+    } catch (err) {
+      throw createHttpError(400, 'Could not read image file. Please upload a valid photo.');
+    }
+  } else {
+    const detectedExt = detectImageByMagicBytes(rawBuffer);
+    if (!detectedExt) {
+      throw createHttpError(400, 'Could not read image file. Please upload a valid photo.');
+    }
+    normalizedBuffer = rawBuffer;
+    ext = detectedExt;
+  }
+
+  const tmpPath = path.join(os.tmpdir(), `face-search-${crypto.randomUUID()}${ext}`);
   try {
     await fs.promises.writeFile(tmpPath, normalizedBuffer);
     const embRes = await aiService.detectFaceEmbedding(tmpPath, {

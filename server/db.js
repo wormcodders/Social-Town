@@ -1,4 +1,3 @@
-const sqlite3 = require('sqlite3').verbose();
 const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
@@ -9,40 +8,45 @@ const {
   getPrimaryImgLinkApiKey
 } = require('./utils/imglinkAccounts');
 
-// Ensure data directory exists for SQLite
-const dataDir = path.dirname(config.DB_PATH);
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+// -------------------------------------------------------------
+// SQLite Setup (Lazy-loaded fallback when Supabase isn't primary)
+// -------------------------------------------------------------
+let sqliteDb = null;
+
+function ensureSqliteDb() {
+  if (sqliteDb) return sqliteDb;
+  const dataDir = path.dirname(config.DB_PATH);
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  const sqlite3 = require('sqlite3').verbose();
+  sqliteDb = new sqlite3.Database(config.DB_PATH);
+  return sqliteDb;
 }
 
-// -------------------------------------------------------------
-// SQLite Setup (Local Default & Resilient Fallback)
-// -------------------------------------------------------------
-const sqliteDb = new sqlite3.Database(config.DB_PATH);
-
 const sqliteRun = (sql, params = []) => new Promise((resolve, reject) => {
-  sqliteDb.run(sql, params, function (err) {
+  ensureSqliteDb().run(sql, params, function (err) {
     if (err) reject(err);
     else resolve(this);
   });
 });
 
 const sqliteAll = (sql, params = []) => new Promise((resolve, reject) => {
-  sqliteDb.all(sql, params, (err, rows) => {
+  ensureSqliteDb().all(sql, params, (err, rows) => {
     if (err) reject(err);
     else resolve(rows || []);
   });
 });
 
 const sqliteGet = (sql, params = []) => new Promise((resolve, reject) => {
-  sqliteDb.get(sql, params, (err, row) => {
+  ensureSqliteDb().get(sql, params, (err, row) => {
     if (err) reject(err);
     else resolve(row || null);
   });
 });
 
 const sqliteExec = (sql) => new Promise((resolve, reject) => {
-  sqliteDb.exec(sql, (err) => {
+  ensureSqliteDb().exec(sql, (err) => {
     if (err) reject(err);
     else resolve();
   });
@@ -1106,6 +1110,22 @@ async function runMigrations() {
   ].join('\n');
 
   try {
+    const envConn = config.SUPABASE_DATABASE_URL || config.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL;
+    const preferSupabaseFirst = (
+      process.env.NODE_ENV !== 'test' &&
+      config.DATABASE_PROVIDER !== 'sqlite' &&
+      Boolean(envConn && envConn.trim().length > 0)
+    );
+
+    if (preferSupabaseFirst) {
+      try {
+        await initSupabase(envConn);
+        return;
+      } catch (err) {
+        console.warn('[Supabase Boot Auto-connect Notice]:', err.message, '- Falling back to SQLite.');
+      }
+    }
+
     await sqliteRun('PRAGMA journal_mode = WAL');
     await sqliteRun('PRAGMA foreign_keys = ON');
     await sqliteExec(migrations);
@@ -1312,14 +1332,13 @@ async function runMigrations() {
     console.log('Database migrations complete');
 
     // Check environment variable or settings for Supabase auto-connection on boot
-    const envConn = config.SUPABASE_DATABASE_URL || config.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL;
-    if (envConn && envConn.trim().length > 0) {
+    if (!preferSupabaseFirst && envConn && envConn.trim().length > 0) {
       try {
         await initSupabase(envConn);
       } catch (err) {
         console.warn('[Supabase Boot Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
       }
-    } else {
+    } else if (!envConn || !envConn.trim()) {
       const storedCfg = await sqliteGet('SELECT supabase_connection_string, database_provider FROM ai_settings WHERE id = 1');
       if (storedCfg && storedCfg.database_provider === 'supabase' && storedCfg.supabase_connection_string) {
         try {
@@ -1388,7 +1407,9 @@ async function logSystemError(type, message, details = '', path = '') {
 runMigrations();
 
 module.exports = {
-  db: sqliteDb,
+  get db() {
+    return sqliteDb;
+  },
   dbRun,
   dbAll,
   dbGet,

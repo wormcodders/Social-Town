@@ -2,7 +2,12 @@
  * File upload utilities
  * Handles image resizing with Sharp and file storage
  */
+if (!process.env.VIPS_CONCURRENCY) {
+  process.env.VIPS_CONCURRENCY = '1';
+}
 const sharp = require('sharp');
+if (typeof sharp.concurrency === 'function') sharp.concurrency(1);
+if (typeof sharp.cache === 'function') sharp.cache(false);
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
