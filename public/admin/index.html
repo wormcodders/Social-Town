@@ -1561,6 +1561,73 @@
             </div>
           </div>
 
+          <!-- Face Embedding Coverage & Recalculation Panel -->
+          <section class="embedding-diagnostics-card" id="embedding-diagnostics-card">
+            <div class="embedding-card-header">
+              <div class="embedding-header-title-group">
+                <h3 class="embedding-card-title">Face Embeddings &amp; Calculation Diagnostics</h3>
+                <span class="embedding-status-pill" id="emb-worker-status-pill">Checking worker...</span>
+              </div>
+              <div class="embedding-header-actions">
+                <label class="embedding-toggle-label" title="Also retry images/videos previously marked No Face or Frame Extract Failed">
+                  <input type="checkbox" id="emb-retry-no-face">
+                  <span>Include No-Face &amp; Failed Frames</span>
+                </label>
+                <button type="button" id="btn-stop-recalculate-embeddings" class="btn btn-secondary btn-sm" style="display:none;" onclick="stopEmbeddingRecalculation()">Stop</button>
+                <button type="button" id="btn-recalculate-embeddings" class="btn btn-primary btn-sm" onclick="triggerEmbeddingRecalculation()">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                  </svg>
+                  Recalculate Missing Embeddings
+                </button>
+              </div>
+            </div>
+
+            <div class="embedding-stats-grid">
+              <div class="embedding-metric-tile is-good">
+                <span class="embedding-metric-label">Embeddings Saved</span>
+                <span class="embedding-metric-value" id="emb-stat-saved">--</span>
+                <span class="embedding-metric-sub" id="emb-stat-saved-sub">Loading coverage...</span>
+              </div>
+              <div class="embedding-metric-tile is-warn">
+                <span class="embedding-metric-label">Has Face — Missing Embedding</span>
+                <span class="embedding-metric-value" id="emb-stat-missing-face">--</span>
+                <span class="embedding-metric-sub" id="emb-stat-missing-face-sub">Loading pending items...</span>
+              </div>
+              <div class="embedding-metric-tile is-muted">
+                <span class="embedding-metric-label">No Face / Frame Failed</span>
+                <span class="embedding-metric-value" id="emb-stat-no-face">--</span>
+                <span class="embedding-metric-sub" id="emb-stat-no-face-sub">Loading no-face counts...</span>
+              </div>
+              <div class="embedding-metric-tile is-error">
+                <span class="embedding-metric-label">Reported Errors (face_api)</span>
+                <span class="embedding-metric-value" id="emb-stat-errors">--</span>
+                <span class="embedding-metric-sub" id="emb-stat-errors-sub">Loading error logs...</span>
+              </div>
+            </div>
+
+            <div class="embedding-progress-box" id="emb-progress-box" style="display:none;">
+              <div class="embedding-progress-top">
+                <span id="emb-progress-text">Recalculating embeddings...</span>
+                <span id="emb-progress-counts">0 / 0</span>
+              </div>
+              <div class="embedding-progress-track">
+                <div class="embedding-progress-fill" id="emb-progress-fill" style="width:0%;"></div>
+              </div>
+              <div class="embedding-progress-meta" id="emb-progress-meta"></div>
+            </div>
+
+            <details class="embedding-errors-details" id="emb-errors-details">
+              <summary class="embedding-errors-summary">
+                <span>Recent Embedding &amp; Face API Errors</span>
+                <span class="embedding-error-badge" id="emb-recent-error-badge">0</span>
+              </summary>
+              <div class="embedding-errors-list" id="emb-errors-list">
+                <p class="embedding-errors-empty">No Face API or embedding errors recorded.</p>
+              </div>
+            </details>
+          </section>
+
           <!-- Alert Filters Bar -->
           <div class="alerts-filter-bar">
             <div class="filter-pills" id="alerts-filter-pills">

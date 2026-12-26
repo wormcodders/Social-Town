@@ -2954,6 +2954,63 @@ router.post('/ai/scan-consistency', adminAuth, asyncHandler(async (req, res) => 
   });
 }));
 
+// GET /api/admin/ai/embedding-stats - Detailed embedding coverage, no-face breakdown, and face_api errors
+router.get('/ai/embedding-stats', adminAuth, asyncHandler(async (req, res) => {
+  const stats = await aiWorker.getEmbeddingStats();
+  res.json({
+    success: true,
+    stats,
+    worker: aiWorker.getWorkerStatus(),
+    backfill: aiWorker.getEmbeddingBackfillStatus()
+  });
+}));
+
+// POST /api/admin/ai/recalculate-embeddings - Recalculate missing embeddings for items with faces
+router.post('/ai/recalculate-embeddings', adminAuth, asyncHandler(async (req, res) => {
+  const {
+    includeNoFace = false,
+    includePending = true,
+    includeSubjects = true,
+    includeMedia = true,
+    limit = 0
+  } = req.body || {};
+
+  const result = await aiWorker.recalculateMissingEmbeddings({
+    includeNoFace: Boolean(includeNoFace),
+    includePending: Boolean(includePending),
+    includeSubjects: Boolean(includeSubjects),
+    includeMedia: Boolean(includeMedia),
+    limit: parseInt(limit, 10) || 0
+  });
+
+  if (result.alreadyRunning) {
+    return res.status(409).json({
+      success: false,
+      error: 'Embedding recalculation is already running.',
+      ...result
+    });
+  }
+
+  const msg = result.started
+    ? `Started embedding recalculation for ${result.totalQueued} item(s) (${result.subjectTotal} profile(s), ${result.mediaTotal} media).`
+    : 'No missing face-present embeddings found to recalculate.';
+
+  res.json({
+    success: true,
+    message: msg,
+    ...result
+  });
+}));
+
+// POST /api/admin/ai/recalculate-embeddings/stop - Request graceful stop of active backfill
+router.post('/ai/recalculate-embeddings/stop', adminAuth, asyncHandler(async (req, res) => {
+  const result = aiWorker.stopEmbeddingRecalculation();
+  res.json({
+    success: true,
+    ...result
+  });
+}));
+
 // POST /api/admin/ai/test-imglink - Test ImgLink API Key (supports specific key or saved account_id)
 router.post('/ai/test-imglink', adminAuth, asyncHandler(async (req, res) => {
   const settings = await aiService.getAISettings();

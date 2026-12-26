@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { dbGet, dbRun, dbAll, logSystemError } = require('../db');
+const aiService = require('./aiService');
 const {
   getAISettings,
   compareFaces,
@@ -8,7 +9,7 @@ const {
   detectFaceEmbedding,
   computeCosineSimilarity,
   isDetectFacesInCooldown
-} = require('./aiService');
+} = aiService;
 
 const AI_TASK_TIMEOUT_MS = parseInt(process.env.AI_TASK_TIMEOUT_MS || '180000', 10);
 const AI_SUBJECT_TASK_TIMEOUT_MS = parseInt(
@@ -31,6 +32,27 @@ let sweeperTimer = null;
 let sweeperInterval = null;
 let sweeperActive = false;
 let morePendingLikely = false;
+let backfillPromise = null;
+const embeddingBackfillState = {
+  running: false,
+  stopRequested: false,
+  startedAt: null,
+  finishedAt: null,
+  totalQueued: 0,
+  subjectTotal: 0,
+  mediaTotal: 0,
+  processed: 0,
+  succeeded: 0,
+  noFaceCount: 0,
+  errorCount: 0,
+  includeNoFace: false,
+  includePending: true,
+  includeSubjects: true,
+  includeMedia: true,
+  currentItem: null,
+  lastError: null,
+  recentErrors: []
+};
 
 function shouldSkipForBackoff(key) {
   if (!key) return false;
@@ -756,6 +778,490 @@ async function scanAllMediaForConsistency({ onlyPending = false } = {}) {
   return { enqueued, total: mediaList.length };
 }
 
+function getEmbeddingBackfillStatus() {
+  return {
+    ...embeddingBackfillState,
+    recentErrors: [...embeddingBackfillState.recentErrors]
+  };
+}
+
+function recordBackfillError(entry) {
+  embeddingBackfillState.lastError = entry.error;
+  embeddingBackfillState.recentErrors.unshift({
+    ...entry,
+    timestamp: new Date().toISOString()
+  });
+  if (embeddingBackfillState.recentErrors.length > 25) {
+    embeddingBackfillState.recentErrors.length = 25;
+  }
+}
+
+function parseEmbeddingVector(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Aggregate profile & media embedding coverage, no-face breakdown, missing-with-face counts,
+ * and reported face_api errors from error_logs.
+ */
+async function getEmbeddingStats() {
+  const [subjectRow, mediaRows, errCountRow, recentErrorLogs] = await Promise.all([
+    dbGet(
+      `SELECT
+        COUNT(*) AS total_active,
+        SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' THEN 1 ELSE 0 END) AS with_avatar,
+        SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' AND COALESCE(CAST(embedding AS TEXT), '') != '' THEN 1 ELSE 0 END) AS embedded,
+        SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' AND COALESCE(CAST(embedding AS TEXT), '') = '' THEN 1 ELSE 0 END) AS missing_embedding
+       FROM subjects
+       WHERE is_active = 1`
+    ),
+    dbAll(
+      `SELECT
+        COALESCE(NULLIF(type, ''), 'image') AS media_type,
+        COUNT(*) AS total,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') != '' THEN 1 ELSE 0 END) AS embedded,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' AND face_match_status = 'matched' THEN 1 ELSE 0 END) AS missing_matched,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' AND face_match_status = 'mismatch' THEN 1 ELSE 0 END) AS missing_mismatch,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' AND (face_match_status = 'pending' OR face_match_status IS NULL OR face_match_status = '') THEN 1 ELSE 0 END) AS missing_pending,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' AND face_match_status = 'no_face' THEN 1 ELSE 0 END) AS no_face,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' AND face_match_status = 'frame_extract_failed' THEN 1 ELSE 0 END) AS frame_extract_failed,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' AND face_match_status = 'no_avatar' THEN 1 ELSE 0 END) AS no_avatar,
+        SUM(CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' THEN 1 ELSE 0 END) AS missing_total
+       FROM media
+       GROUP BY COALESCE(NULLIF(type, ''), 'image')`
+    ),
+    dbGet(
+      `SELECT
+        COUNT(*) AS total_errors,
+        SUM(CASE WHEN status = 'unresolved' THEN 1 ELSE 0 END) AS unresolved_errors
+       FROM error_logs
+       WHERE type = 'face_api'`
+    ),
+    dbAll(
+      `SELECT id, message, details, path, status, created_at
+       FROM error_logs
+       WHERE type = 'face_api'
+       ORDER BY id DESC
+       LIMIT 15`
+    )
+  ]);
+
+  const emptyBucket = () => ({
+    total: 0,
+    embedded: 0,
+    missing_total: 0,
+    missing_with_face: 0,
+    missing_matched: 0,
+    missing_mismatch: 0,
+    missing_pending: 0,
+    no_face: 0,
+    frame_extract_failed: 0,
+    no_avatar: 0
+  });
+
+  const images = emptyBucket();
+  const videos = emptyBucket();
+  const other = emptyBucket();
+
+  for (const row of mediaRows || []) {
+    const target = row.media_type === 'video' ? videos : (row.media_type === 'image' ? images : other);
+    target.total += Number(row.total || 0);
+    target.embedded += Number(row.embedded || 0);
+    target.missing_total += Number(row.missing_total || 0);
+    target.missing_matched += Number(row.missing_matched || 0);
+    target.missing_mismatch += Number(row.missing_mismatch || 0);
+    target.missing_with_face += Number(row.missing_matched || 0) + Number(row.missing_mismatch || 0);
+    target.missing_pending += Number(row.missing_pending || 0);
+    target.no_face += Number(row.no_face || 0);
+    target.frame_extract_failed += Number(row.frame_extract_failed || 0);
+    target.no_avatar += Number(row.no_avatar || 0);
+  }
+
+  const allMedia = emptyBucket();
+  for (const key of Object.keys(allMedia)) {
+    allMedia[key] = images[key] + videos[key] + other[key];
+  }
+
+  const subjects = {
+    total_active: Number(subjectRow?.total_active || 0),
+    with_avatar: Number(subjectRow?.with_avatar || 0),
+    embedded: Number(subjectRow?.embedded || 0),
+    missing_embedding: Number(subjectRow?.missing_embedding || 0)
+  };
+
+  return {
+    subjects,
+    images,
+    videos,
+    media: allMedia,
+    recalculable_with_face: subjects.missing_embedding + allMedia.missing_with_face + allMedia.missing_pending,
+    recalculable_strict_face: subjects.missing_embedding + allMedia.missing_with_face,
+    errors: {
+      total: Number(errCountRow?.total_errors || 0),
+      unresolved: Number(errCountRow?.unresolved_errors || 0),
+      recent_logs: recentErrorLogs || []
+    }
+  };
+}
+
+async function resolveMediaImageTarget(media, subject, settings, extractFrameFn) {
+  if (media.type !== 'video') {
+    return { target: media.original_url, cleanupPath: null };
+  }
+  if (media.thumb_url && media.thumb_url.trim().length > 0) {
+    return { target: media.thumb_url, cleanupPath: null };
+  }
+
+  const isStreamtapeEmbed = media.original_url && /streamtape\.(?:com|to|net)\/(?:e|v)\//i.test(media.original_url);
+  const targetVideo = (isStreamtapeEmbed && media.backup_url) ? media.backup_url : (media.original_url || media.backup_url);
+  if (!targetVideo) {
+    return { target: null, cleanupPath: null, frameExtractFailed: true };
+  }
+
+  const isCloud = settings.storage_provider === 'cloud';
+  const tempOutputDir = isCloud ? require('os').tmpdir() : null;
+  const frameResult = extractFrameFn(targetVideo, tempOutputDir);
+  if (!frameResult || !frameResult.filePath) {
+    return { target: null, cleanupPath: null, frameExtractFailed: true };
+  }
+
+  let updatedThumbUrl = frameResult.url || '';
+  let posterAccountId = '';
+  if (isCloud && subject) {
+    try {
+      const cloudStorage = require('./cloudStorage');
+      const frameBuf = await fs.promises.readFile(frameResult.filePath);
+      const frameFileName = path.basename(frameResult.filePath);
+      const ctx = await cloudStorage.resolveImgLinkContextForSubject(subject);
+      const cloudPoster = await cloudStorage.uploadImageToImgLink(
+        frameBuf,
+        frameFileName,
+        'image/jpeg',
+        ctx.apiKey,
+        ctx.folderName,
+        3,
+        { accountId: ctx.accountId, subjectId: subject.id, itemType: 'video_thumb' }
+      );
+      if (cloudPoster && (cloudPoster.thumb_url || cloudPoster.url)) {
+        updatedThumbUrl = cloudPoster.thumb_url || cloudPoster.url;
+        posterAccountId = cloudPoster.imglink_account_id || ctx.accountId || '';
+      }
+    } catch (_) {
+      // Fall back to local temp frame for embedding extraction, clean up after
+    }
+  }
+
+  if (updatedThumbUrl) {
+    await dbRun(
+      "UPDATE media SET thumb_url = ?, imglink_account_id = CASE WHEN ? != '' THEN ? ELSE imglink_account_id END WHERE id = ?",
+      [updatedThumbUrl, posterAccountId, posterAccountId, media.id]
+    ).catch(() => {});
+    if (isCloud) {
+      await fs.promises.unlink(frameResult.filePath).catch(() => {});
+      return { target: updatedThumbUrl, cleanupPath: null };
+    }
+  }
+
+  return {
+    target: updatedThumbUrl || frameResult.filePath,
+    cleanupPath: isCloud ? frameResult.filePath : null
+  };
+}
+
+/**
+ * Recalculate missing embeddings specifically for profiles/media expected to have a face
+ * (plus optional retry for pending / no_face items). Runs sequentially in the background with
+ * bypassCooldown: true so previously skipped/errored items reliably attempt /detect_faces.
+ */
+async function recalculateMissingEmbeddings({
+  includeNoFace = false,
+  includePending = true,
+  includeSubjects = true,
+  includeMedia = true,
+  limit = 0,
+  detectFaceEmbeddingFn = null,
+  extractVideoFirstFrameFn = null
+} = {}) {
+  if (embeddingBackfillState.running) {
+    return {
+      started: false,
+      alreadyRunning: true,
+      backfill: getEmbeddingBackfillStatus()
+    };
+  }
+
+  const subjectRows = includeSubjects
+    ? await dbAll(
+        `SELECT id, name, avatar_url
+         FROM subjects
+         WHERE is_active = 1
+           AND avatar_url IS NOT NULL AND avatar_url != ''
+           AND COALESCE(CAST(embedding AS TEXT), '') = ''
+         ORDER BY id DESC`
+      )
+    : [];
+
+  let mediaWhereStatus = "face_match_status IN ('matched', 'mismatch')";
+  if (includeNoFace) {
+    mediaWhereStatus = '1 = 1';
+  } else if (includePending) {
+    mediaWhereStatus = "(face_match_status IN ('matched', 'mismatch', 'pending') OR face_match_status IS NULL OR face_match_status = '')";
+  }
+
+  const maxLimit = Math.max(0, parseInt(limit, 10) || 0);
+  const mediaSql = `
+    SELECT id, subject_id, type, original_url, backup_url, thumb_url, face_match_status
+    FROM media
+    WHERE COALESCE(CAST(embedding AS TEXT), '') = ''
+      AND ${mediaWhereStatus}
+    ORDER BY CASE WHEN face_match_status IN ('matched', 'mismatch') THEN 0 ELSE 1 END, id DESC
+    ${maxLimit > 0 ? 'LIMIT ?' : ''}
+  `;
+  const mediaRows = includeMedia
+    ? await dbAll(mediaSql, maxLimit > 0 ? [maxLimit] : [])
+    : [];
+
+  const limitedSubjects = maxLimit > 0 ? subjectRows.slice(0, maxLimit) : subjectRows;
+
+  Object.assign(embeddingBackfillState, {
+    running: true,
+    stopRequested: false,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    totalQueued: limitedSubjects.length + mediaRows.length,
+    subjectTotal: limitedSubjects.length,
+    mediaTotal: mediaRows.length,
+    processed: 0,
+    succeeded: 0,
+    noFaceCount: 0,
+    errorCount: 0,
+    includeNoFace: Boolean(includeNoFace),
+    includePending: Boolean(includePending),
+    includeSubjects: Boolean(includeSubjects),
+    includeMedia: Boolean(includeMedia),
+    currentItem: null,
+    lastError: null,
+    recentErrors: []
+  });
+
+  if (embeddingBackfillState.totalQueued === 0) {
+    embeddingBackfillState.running = false;
+    embeddingBackfillState.finishedAt = new Date().toISOString();
+    return {
+      started: false,
+      totalQueued: 0,
+      subjectTotal: 0,
+      mediaTotal: 0,
+      backfill: getEmbeddingBackfillStatus()
+    };
+  }
+
+  const detectFn = detectFaceEmbeddingFn || ((...args) => aiService.detectFaceEmbedding(...args));
+  const frameFn = extractVideoFirstFrameFn || ((...args) => aiService.extractVideoFirstFrame(...args));
+
+  backfillPromise = (async () => {
+    const settings = await getAISettings().catch(() => ({}));
+    const threshold = settings.face_consistency_threshold ?? 60.0;
+    const subjectCache = new Map();
+    let loggedFirstBatchError = false;
+
+    const preloadSubjects = await dbAll('SELECT id, name, avatar_url, embedding, imglink_account_id, imglink_folder_name FROM subjects');
+    for (const s of preloadSubjects || []) {
+      subjectCache.set(s.id, {
+        ...s,
+        parsedEmbedding: parseEmbeddingVector(s.embedding)
+      });
+    }
+
+    try {
+      for (const s of limitedSubjects) {
+        if (embeddingBackfillState.stopRequested) break;
+        embeddingBackfillState.currentItem = `subject:${s.id}`;
+        try {
+          const embRes = await detectFn(s.avatar_url, { bypassCooldown: true });
+          if (embRes && embRes.success && Array.isArray(embRes.embedding) && embRes.embedding.length > 0) {
+            await dbRun('UPDATE subjects SET embedding = ? WHERE id = ?', [JSON.stringify(embRes.embedding), s.id]);
+            const cached = subjectCache.get(s.id);
+            if (cached) cached.parsedEmbedding = embRes.embedding;
+            embeddingBackfillState.succeeded++;
+          } else if (embRes && embRes.noFace) {
+            embeddingBackfillState.noFaceCount++;
+            recordBackfillError({
+              targetType: 'subject',
+              id: s.id,
+              label: s.name || `Subject #${s.id}`,
+              error: embRes.error || 'No face detected in profile avatar'
+            });
+          } else {
+            const errMsg = embRes?.error || 'Failed to compute avatar embedding';
+            embeddingBackfillState.errorCount++;
+            recordBackfillError({
+              targetType: 'subject',
+              id: s.id,
+              label: s.name || `Subject #${s.id}`,
+              error: errMsg
+            });
+            if (!loggedFirstBatchError) {
+              loggedFirstBatchError = true;
+              logSystemError('face_api', `Embedding recalculation error on profile #${s.id}: ${errMsg}`, { subjectId: s.id }, 'recalculateMissingEmbeddings').catch(() => {});
+            } else {
+              logThrottledFaceError(`Embedding recalculation error on profile #${s.id}: ${errMsg}`, { subjectId: s.id }, 'recalculateMissingEmbeddings');
+            }
+          }
+        } catch (err) {
+          embeddingBackfillState.errorCount++;
+          recordBackfillError({
+            targetType: 'subject',
+            id: s.id,
+            label: s.name || `Subject #${s.id}`,
+            error: err.message
+          });
+          logThrottledFaceError(`Embedding recalculation exception on profile #${s.id}: ${err.message}`, { subjectId: s.id }, 'recalculateMissingEmbeddings');
+        }
+        embeddingBackfillState.processed++;
+      }
+
+      for (const m of mediaRows) {
+        if (embeddingBackfillState.stopRequested) break;
+        embeddingBackfillState.currentItem = `media:${m.id}`;
+        const subject = subjectCache.get(m.subject_id) || null;
+        let cleanupPath = null;
+
+        try {
+          const resolved = await resolveMediaImageTarget(m, subject, settings, frameFn);
+          cleanupPath = resolved.cleanupPath;
+
+          if (resolved.frameExtractFailed || !resolved.target) {
+            embeddingBackfillState.errorCount++;
+            await dbRun(
+              "UPDATE media SET face_match_status = 'frame_extract_failed', face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
+              [m.id]
+            );
+            recordBackfillError({
+              targetType: 'media',
+              id: m.id,
+              label: `Media #${m.id} (${m.type || 'video'})`,
+              error: 'Video frame extraction failed'
+            });
+            embeddingBackfillState.processed++;
+            continue;
+          }
+
+          const embRes = await detectFn(resolved.target, { bypassCooldown: true });
+          if (embRes && embRes.success && Array.isArray(embRes.embedding) && embRes.embedding.length > 0) {
+            const embJson = JSON.stringify(embRes.embedding);
+            const subjectEmb = subject?.parsedEmbedding || null;
+            const shouldScore = subjectEmb && !['matched', 'mismatch'].includes(m.face_match_status);
+
+            if (shouldScore) {
+              const sim = computeCosineSimilarity(subjectEmb, embRes.embedding);
+              const percent = Math.max(0, Math.min(100, Math.round(sim * 1000) / 10));
+              const nextStatus = percent >= threshold ? 'matched' : 'mismatch';
+              await dbRun(
+                'UPDATE media SET embedding = ?, face_match_percent = ?, face_match_status = ?, face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?',
+                [embJson, percent, nextStatus, m.id]
+              );
+              if (nextStatus === 'mismatch' && subject) {
+                const existingAlert = await dbGet(
+                  "SELECT id FROM face_matches WHERE type = 'media_inconsistency' AND subject_id = ? AND media_id = ?",
+                  [subject.id, m.id]
+                );
+                if (!existingAlert) {
+                  await dbRun(
+                    "INSERT INTO face_matches (type, subject_id, media_id, similarity_percent, status, created_at) VALUES ('media_inconsistency', ?, ?, ?, 'unreviewed', CURRENT_TIMESTAMP)",
+                    [subject.id, m.id, percent]
+                  ).catch(() => {});
+                }
+              }
+            } else {
+              await dbRun('UPDATE media SET embedding = ? WHERE id = ?', [embJson, m.id]);
+            }
+            embeddingBackfillState.succeeded++;
+          } else if (embRes && embRes.noFace) {
+            embeddingBackfillState.noFaceCount++;
+            if (!['matched', 'mismatch'].includes(m.face_match_status)) {
+              await dbRun(
+                "UPDATE media SET face_match_percent = 0, face_match_status = 'no_face', face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
+                [m.id]
+              );
+            } else {
+              recordBackfillError({
+                targetType: 'media',
+                id: m.id,
+                label: `Media #${m.id} (${m.face_match_status})`,
+                error: embRes.error || 'No face detected by /detect_faces on previously matched media'
+              });
+            }
+          } else {
+            const errMsg = embRes?.error || 'Failed to compute media embedding';
+            embeddingBackfillState.errorCount++;
+            recordBackfillError({
+              targetType: 'media',
+              id: m.id,
+              label: `Media #${m.id} (${m.face_match_status || 'pending'})`,
+              error: errMsg
+            });
+            if (!loggedFirstBatchError) {
+              loggedFirstBatchError = true;
+              logSystemError('face_api', `Embedding recalculation error on media #${m.id}: ${errMsg}`, { mediaId: m.id }, 'recalculateMissingEmbeddings').catch(() => {});
+            } else {
+              logThrottledFaceError(`Embedding recalculation error on media #${m.id}: ${errMsg}`, { mediaId: m.id }, 'recalculateMissingEmbeddings');
+            }
+          }
+        } catch (err) {
+          embeddingBackfillState.errorCount++;
+          recordBackfillError({
+            targetType: 'media',
+            id: m.id,
+            label: `Media #${m.id}`,
+            error: err.message
+          });
+          logThrottledFaceError(`Embedding recalculation exception on media #${m.id}: ${err.message}`, { mediaId: m.id }, 'recalculateMissingEmbeddings');
+        } finally {
+          if (cleanupPath) {
+            await fs.promises.unlink(cleanupPath).catch(() => {});
+          }
+        }
+        embeddingBackfillState.processed++;
+      }
+    } finally {
+      embeddingBackfillState.running = false;
+      embeddingBackfillState.currentItem = null;
+      embeddingBackfillState.finishedAt = new Date().toISOString();
+      backfillPromise = null;
+    }
+  })();
+
+  return {
+    started: true,
+    totalQueued: embeddingBackfillState.totalQueued,
+    subjectTotal: embeddingBackfillState.subjectTotal,
+    mediaTotal: embeddingBackfillState.mediaTotal,
+    backfill: getEmbeddingBackfillStatus()
+  };
+}
+
+function stopEmbeddingRecalculation() {
+  if (!embeddingBackfillState.running) {
+    return { stopped: false, message: 'No embedding recalculation job is currently running.' };
+  }
+  embeddingBackfillState.stopRequested = true;
+  return { stopped: true, backfill: getEmbeddingBackfillStatus() };
+}
+
+async function waitForEmbeddingBackfill() {
+  if (backfillPromise) {
+    await backfillPromise;
+  }
+  return getEmbeddingBackfillStatus();
+}
+
 module.exports = {
   runSubjectUniquenessCheck,
   runMediaConsistencyCheck,
@@ -767,5 +1273,10 @@ module.exports = {
   stopBackgroundSweeper,
   getWorkerStatus,
   scanAllSubjectsForDuplicates,
-  scanAllMediaForConsistency
+  scanAllMediaForConsistency,
+  getEmbeddingStats,
+  getEmbeddingBackfillStatus,
+  recalculateMissingEmbeddings,
+  stopEmbeddingRecalculation,
+  waitForEmbeddingBackfill
 };

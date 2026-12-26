@@ -4796,6 +4796,8 @@ async function loadFacialAlerts(page = 1) {
   alertsPage = Math.max(1, parseInt(page, 10) || 1);
   container.innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading facial consistency alerts...</p></div>';
 
+  loadEmbeddingStats().catch(() => {});
+
   try {
     const apiType = mapAlertFilterToApiType(currentAlertFilter);
     const data = await api(`/api/admin/ai/alerts?page=${alertsPage}&limit=${alertsLimit}&type=${encodeURIComponent(apiType)}`);
@@ -4809,6 +4811,228 @@ async function loadFacialAlerts(page = 1) {
     updateAlertsBadge(data.total ?? 0);
   } catch (err) {
     container.innerHTML = `<div class="error-state"><p>Failed to load alerts: ${escapeHtml(err.message)}</p></div>`;
+  }
+}
+
+let embeddingPollTimer = null;
+
+function stopEmbeddingPollTimer() {
+  if (embeddingPollTimer) {
+    clearInterval(embeddingPollTimer);
+    embeddingPollTimer = null;
+  }
+}
+
+function ensureEmbeddingPollTimer() {
+  if (embeddingPollTimer) return;
+  embeddingPollTimer = setInterval(() => {
+    const alertsView = document.getElementById('view-alerts');
+    if (!alertsView || !alertsView.classList.contains('active')) {
+      stopEmbeddingPollTimer();
+      return;
+    }
+    loadEmbeddingStats().catch(() => {});
+  }, 2500);
+}
+
+async function loadEmbeddingStats() {
+  const card = document.getElementById('embedding-diagnostics-card');
+  if (!card) return;
+  try {
+    const data = await api('/api/admin/ai/embedding-stats');
+    renderEmbeddingStats(data);
+  } catch (err) {
+    const pill = document.getElementById('emb-worker-status-pill');
+    if (pill) {
+      pill.textContent = 'Stats error';
+      pill.className = 'embedding-status-pill is-cooldown';
+    }
+  }
+}
+
+function renderEmbeddingStats(data) {
+  const stats = data?.stats || {};
+  const subjects = stats.subjects || {};
+  const images = stats.images || {};
+  const videos = stats.videos || {};
+  const media = stats.media || {};
+  const errors = stats.errors || {};
+  const worker = data?.worker || {};
+  const backfill = data?.backfill || {};
+
+  const savedTotal = Number(subjects.embedded || 0) + Number(media.embedded || 0);
+  const totalWithPossibleFaces = Number(subjects.with_avatar || 0) + Number(media.total || 0);
+  const savedEl = document.getElementById('emb-stat-saved');
+  const savedSubEl = document.getElementById('emb-stat-saved-sub');
+  if (savedEl) savedEl.textContent = savedTotal.toLocaleString();
+  if (savedSubEl) {
+    savedSubEl.textContent =
+      `Profiles: ${(subjects.embedded || 0).toLocaleString()}/${(subjects.with_avatar || 0).toLocaleString()} • ` +
+      `Images: ${(images.embedded || 0).toLocaleString()}/${(images.total || 0).toLocaleString()} • ` +
+      `Videos: ${(videos.embedded || 0).toLocaleString()}/${(videos.total || 0).toLocaleString()} (${totalWithPossibleFaces ? Math.round((savedTotal / totalWithPossibleFaces) * 100) : 0}%)`;
+  }
+
+  const missingWithFaceTotal = Number(stats.recalculable_with_face || 0);
+  const missingEl = document.getElementById('emb-stat-missing-face');
+  const missingSubEl = document.getElementById('emb-stat-missing-face-sub');
+  if (missingEl) missingEl.textContent = missingWithFaceTotal.toLocaleString();
+  if (missingSubEl) {
+    missingSubEl.textContent =
+      `Profiles: ${(subjects.missing_embedding || 0).toLocaleString()} • ` +
+      `Images w/ Face: ${(images.missing_with_face || 0).toLocaleString()} (M:${images.missing_matched || 0} / Mis:${images.missing_mismatch || 0}) • ` +
+      `Videos w/ Face: ${(videos.missing_with_face || 0).toLocaleString()} • Pending: ${(media.missing_pending || 0).toLocaleString()}`;
+  }
+
+  const noFaceTotal = Number(media.no_face || 0) + Number(media.frame_extract_failed || 0) + Number(media.no_avatar || 0);
+  const noFaceEl = document.getElementById('emb-stat-no-face');
+  const noFaceSubEl = document.getElementById('emb-stat-no-face-sub');
+  if (noFaceEl) noFaceEl.textContent = noFaceTotal.toLocaleString();
+  if (noFaceSubEl) {
+    noFaceSubEl.textContent =
+      `Images No-Face: ${(images.no_face || 0).toLocaleString()} • ` +
+      `Videos No-Face: ${(videos.no_face || 0).toLocaleString()} • ` +
+      `Video Frame Fail: ${(videos.frame_extract_failed || 0).toLocaleString()} • ` +
+      `No-Avatar: ${(media.no_avatar || 0).toLocaleString()}`;
+  }
+
+  const totalErrs = Number(errors.total || 0);
+  const unresolvedErrs = Number(errors.unresolved || 0);
+  const errsEl = document.getElementById('emb-stat-errors');
+  const errsSubEl = document.getElementById('emb-stat-errors-sub');
+  if (errsEl) errsEl.textContent = totalErrs.toLocaleString();
+  if (errsSubEl) {
+    const latestMsg = worker.lastError || errors.recent_logs?.[0]?.message || backfill.lastError || '';
+    errsSubEl.textContent = latestMsg
+      ? `Unresolved: ${unresolvedErrs} • Backoff: ${worker.backoffCount || 0} • Latest: ${latestMsg.slice(0, 72)}`
+      : `Unresolved: ${unresolvedErrs} • Backoff queue: ${worker.backoffCount || 0}`;
+  }
+
+  const pill = document.getElementById('emb-worker-status-pill');
+  if (pill) {
+    if (backfill.running) {
+      pill.textContent = `Recalculating (${backfill.processed || 0}/${backfill.totalQueued || 0})`;
+      pill.className = 'embedding-status-pill is-running';
+    } else if (worker.detectFacesInCooldown) {
+      pill.textContent = 'detect_faces Cooldown';
+      pill.className = 'embedding-status-pill is-cooldown';
+    } else if (worker.isProcessing) {
+      pill.textContent = `Worker Active (Queue: ${worker.queueLength || 0})`;
+      pill.className = 'embedding-status-pill is-running';
+    } else {
+      pill.textContent = 'detect_faces Healthy';
+      pill.className = 'embedding-status-pill is-healthy';
+    }
+  }
+
+  const recalcBtn = document.getElementById('btn-recalculate-embeddings');
+  const stopBtn = document.getElementById('btn-stop-recalculate-embeddings');
+  if (recalcBtn) {
+    recalcBtn.disabled = Boolean(backfill.running);
+    recalcBtn.style.opacity = backfill.running ? '0.65' : '1';
+  }
+  if (stopBtn) {
+    stopBtn.style.display = backfill.running ? 'inline-flex' : 'none';
+  }
+
+  const progressBox = document.getElementById('emb-progress-box');
+  if (progressBox) {
+    if (backfill.running || (backfill.totalQueued > 0 && backfill.finishedAt)) {
+      progressBox.style.display = 'block';
+      const totalQ = Math.max(1, Number(backfill.totalQueued || 0));
+      const proc = Number(backfill.processed || 0);
+      const pct = Math.min(100, Math.round((proc / totalQ) * 100));
+      const txtEl = document.getElementById('emb-progress-text');
+      const cntEl = document.getElementById('emb-progress-counts');
+      const fillEl = document.getElementById('emb-progress-fill');
+      const metaEl = document.getElementById('emb-progress-meta');
+      if (txtEl) {
+        txtEl.textContent = backfill.running
+          ? `Recalculating ${backfill.currentItem || '...'}`
+          : (backfill.stopRequested ? 'Recalculation stopped' : 'Last recalculation complete');
+      }
+      if (cntEl) cntEl.textContent = `${proc.toLocaleString()} / ${Number(backfill.totalQueued || 0).toLocaleString()} (${pct}%)`;
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      if (metaEl) {
+        metaEl.textContent = `Saved: ${backfill.succeeded || 0} • Confirmed No-Face: ${backfill.noFaceCount || 0} • Errors: ${backfill.errorCount || 0}`;
+      }
+    } else {
+      progressBox.style.display = 'none';
+    }
+  }
+
+  if (backfill.running) {
+    ensureEmbeddingPollTimer();
+  } else {
+    stopEmbeddingPollTimer();
+  }
+
+  const combinedErrors = [
+    ...((backfill.recentErrors || []).map(e => ({
+      title: `${e.label || e.targetType || 'Backfill'} (Live Batch)`,
+      time: e.timestamp,
+      message: e.error
+    }))),
+    ...((errors.recent_logs || []).map(e => ({
+      title: `Log #${e.id} • ${e.path || 'face_api'} (${e.status || 'unresolved'})`,
+      time: e.created_at,
+      message: e.message
+    })))
+  ].slice(0, 20);
+
+  const badge = document.getElementById('emb-recent-error-badge');
+  if (badge) {
+    badge.textContent = String(combinedErrors.length);
+    badge.className = `embedding-error-badge${combinedErrors.length > 0 ? ' has-errors' : ''}`;
+  }
+
+  const list = document.getElementById('emb-errors-list');
+  if (list) {
+    if (combinedErrors.length === 0) {
+      list.innerHTML = '<p class="embedding-errors-empty">No Face API or embedding calculation errors recorded.</p>';
+    } else {
+      list.innerHTML = combinedErrors.map(item => `
+        <div class="embedding-error-row">
+          <div class="embedding-error-row-head">
+            <span>${escapeHtml(item.title)}</span>
+            <span>${item.time ? escapeHtml(new Date(item.time).toLocaleString()) : ''}</span>
+          </div>
+          <div>${escapeHtml(item.message || '')}</div>
+        </div>
+      `).join('');
+    }
+  }
+}
+
+async function triggerEmbeddingRecalculation() {
+  const includeNoFace = Boolean(document.getElementById('emb-retry-no-face')?.checked);
+  const btn = document.getElementById('btn-recalculate-embeddings');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/admin/ai/recalculate-embeddings', {
+      method: 'POST',
+      body: JSON.stringify({
+        includeNoFace,
+        includePending: true,
+        includeSubjects: true,
+        includeMedia: true
+      })
+    });
+    showToast(res.message || 'Embedding recalculation started', res.started ? 'success' : 'info');
+    await loadEmbeddingStats();
+    if (res.started) ensureEmbeddingPollTimer();
+  } catch (err) {
+    showToast(err.message || 'Failed to start embedding recalculation', 'error');
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function stopEmbeddingRecalculation() {
+  try {
+    await api('/api/admin/ai/recalculate-embeddings/stop', { method: 'POST' });
+    showToast('Stopping embedding recalculation after current item...', 'info');
+    await loadEmbeddingStats();
+  } catch (err) {
+    showToast(err.message || 'Failed to stop recalculation', 'error');
   }
 }
 
