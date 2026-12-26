@@ -44,6 +44,7 @@ const Dashboard = {
       this.bindUserSettingsEvents();
       this.bindProfileManagementEvents();
       this.bindUniversalControls();
+      this.initFaceSearch();
       this.loadCountries();
       this.bindRecommendationsEvents();
       this.initNotifications();
@@ -252,7 +253,9 @@ const Dashboard = {
 
     // Load corresponding data
     if (tab === 'universal') {
-      this.loadUniversalDashboard();
+      if (!this.faceSearch?.isActive) {
+        this.loadUniversalDashboard();
+      }
     } else if (tab === 'home') {
       this.loadHomeFeed();
       this.loadRecommendations();
@@ -374,7 +377,11 @@ const Dashboard = {
       tabAll?.classList.remove('active');
       trendingSubbar?.classList.remove('hidden');
       allSubbar?.classList.add('hidden');
-      this.loadUniversalDashboard();
+      if (this.faceSearch?.isActive) {
+        this.faceSearch.rerunWithCurrentState();
+      } else {
+        this.loadUniversalDashboard();
+      }
     });
 
     tabAll?.addEventListener('click', () => {
@@ -384,7 +391,11 @@ const Dashboard = {
       tabTrending?.classList.remove('active');
       allSubbar?.classList.remove('hidden');
       trendingSubbar?.classList.add('hidden');
-      this.loadUniversalDashboard();
+      if (this.faceSearch?.isActive) {
+        this.faceSearch.rerunWithCurrentState();
+      } else {
+        this.loadUniversalDashboard();
+      }
     });
 
     // Trending Subbar Sort Pills
@@ -395,6 +406,12 @@ const Dashboard = {
         pill.classList.add('active');
         this.universalTrendingSort = pill.dataset.sort || 'trending';
         this.universalPage = 1;
+        if (this.faceSearch?.isActive) {
+          if (typeof Toast !== 'undefined') {
+            Toast.show('Face search results are sorted by highest match %', { type: 'info' });
+          }
+          return;
+        }
         if (this.universalSubtab === 'trending') {
           this.loadUniversalDashboard();
         }
@@ -406,7 +423,9 @@ const Dashboard = {
     countrySelect?.addEventListener('change', (e) => {
       this.universalCountry = e.target.value;
       this.universalPage = 1;
-      if (this.universalSubtab === 'all') {
+      if (this.faceSearch?.isActive && this.universalSubtab === 'all') {
+        this.faceSearch.rerunWithCurrentState();
+      } else if (this.universalSubtab === 'all') {
         this.loadUniversalDashboard();
       }
     });
@@ -419,7 +438,9 @@ const Dashboard = {
         pill.classList.add('active');
         this.universalAgeGroup = pill.dataset.age || '';
         this.universalPage = 1;
-        if (this.universalSubtab === 'all') {
+        if (this.faceSearch?.isActive && this.universalSubtab === 'all') {
+          this.faceSearch.rerunWithCurrentState();
+        } else if (this.universalSubtab === 'all') {
           this.loadUniversalDashboard();
         }
       });
@@ -430,6 +451,12 @@ const Dashboard = {
     sortSelect?.addEventListener('change', (e) => {
       this.universalAllSort = e.target.value;
       this.universalPage = 1;
+      if (this.faceSearch?.isActive) {
+        if (typeof Toast !== 'undefined') {
+          Toast.show('Face search results are sorted by highest match %', { type: 'info' });
+        }
+        return;
+      }
       if (this.universalSubtab === 'all') {
         this.loadUniversalDashboard();
       }
@@ -443,10 +470,96 @@ const Dashboard = {
         this.searchDebounceTimer = setTimeout(() => {
           this.universalSearch = e.target.value.trim();
           this.universalPage = 1;
-          this.loadUniversalDashboard();
+          if (this.universalSearch && this.faceSearch?.isActive) {
+            this.faceSearch.clear({ triggerCallback: false });
+          }
+          if (!this.faceSearch?.isActive) {
+            this.loadUniversalDashboard();
+          }
         }, 300);
       });
     }
+  },
+
+  initFaceSearch() {
+    if (!window.FaceSearchController) return;
+    this.faceSearch = new window.FaceSearchController({
+      endpoint: '/api/user/universal/face-search',
+      statusContainerId: 'faceSearchStatusBar',
+      triggerSelectors: ['#universalFaceSearchBtn'],
+      pasteInputSelectors: ['#universalSearchInput'],
+      getFilters: () => ({
+        country: this.universalSubtab === 'all' ? this.universalCountry : '',
+        ageGroup: this.universalSubtab === 'all' ? this.universalAgeGroup : '',
+      }),
+      onLoading: (loading, { deepSearch } = {}) => {
+        if (!loading) return;
+        const grid = document.getElementById('universalGrid');
+        const paginationEl = document.getElementById('universalPagination');
+        if (paginationEl) paginationEl.style.display = 'none';
+        if (grid) {
+          grid.innerHTML = `
+            <div style="grid-column: 1 / -1; text-align: center; padding: 48px 20px; color: var(--dash-text-muted);">
+              <i class="fas fa-spinner fa-spin fa-2x"></i>
+              <p style="margin-top: 12px;">${deepSearch ? 'Deep searching avatars & gallery photos...' : 'Analyzing face & matching profiles...'}</p>
+            </div>
+          `;
+        }
+      },
+      onResults: (data) => {
+        this.universalSearch = '';
+        const searchInput = document.getElementById('universalSearchInput');
+        if (searchInput) searchInput.value = '';
+
+        const grid = document.getElementById('universalGrid');
+        const paginationEl = document.getElementById('universalPagination');
+        if (paginationEl) paginationEl.style.display = 'none';
+        if (!grid) return;
+
+        const subjects = data.subjects || [];
+        if (subjects.length === 0) {
+          const deepCta = data.suggestDeepSearch
+            ? `<button type="button" class="face-search-empty-deep-btn" id="dashEmptyDeepSearchBtn">
+                 <i class="fas fa-layer-group"></i> Try Deep Search (Scan All Gallery Photos)
+               </button>`
+            : '';
+          grid.innerHTML = `
+            <div class="face-search-empty-card" style="grid-column: 1 / -1;">
+              <i class="fas fa-user-slash"></i>
+              <h3>No matching profiles found</h3>
+              <p>${data.suggestDeepSearch
+                ? 'No avatar matched 60% or higher. Try Deep Search to scan all saved gallery photos.'
+                : 'Try a clearer front-facing photo or adjust your country/age filters.'}</p>
+              <div class="face-search-empty-actions">
+                ${deepCta}
+                <button type="button" class="face-search-empty-clear-btn" id="dashEmptyFaceClearBtn">Clear Face Search</button>
+              </div>
+            </div>
+          `;
+          document.getElementById('dashEmptyDeepSearchBtn')?.addEventListener('click', () => {
+            this.faceSearch.rerunWithCurrentState({ deepSearch: true });
+          });
+          document.getElementById('dashEmptyFaceClearBtn')?.addEventListener('click', () => {
+            this.faceSearch.clear({ triggerCallback: true });
+          });
+          return;
+        }
+
+        grid.innerHTML = subjects
+          .map(s => window.FaceSearchController.wrapTileWithMatchHeader(this.renderUniversalProfileCard(s), s))
+          .join('');
+        this.bindUniversalCardEvents();
+      },
+      onError: () => {
+        if (!this.faceSearch.isActive) {
+          this.loadUniversalDashboard();
+        }
+      },
+      onClear: () => {
+        this.universalPage = 1;
+        this.loadUniversalDashboard();
+      }
+    });
   },
 
   async loadUniversalDashboard() {

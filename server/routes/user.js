@@ -9,6 +9,7 @@ const asyncHandler = require('../middleware/errors').asyncHandler;
 const aiService = require('../utils/aiService');
 const aiWorker = require('../utils/aiBackgroundWorker');
 const cloudStorage = require('../utils/cloudStorage');
+const faceSearch = require('../utils/faceSearch');
 const {
   getSubjectCardColumns,
   getSubjectSafeColumns,
@@ -2097,6 +2098,11 @@ router.get('/universal', userAuth, asyncHandler(async (req, res) => {
     limit: numLimit || subjects.length,
     pages: numLimit > 0 ? Math.ceil(total / numLimit) : 1
   });
+}));
+
+// POST /api/user/universal/face-search - Search universal profiles by uploaded face/image
+router.post('/universal/face-search', userAuth, asyncHandler(async (req, res) => {
+  await faceSearch.handleFaceSearchRequest(req, res, { scope: 'user' });
 }));
 
 // ─── User Notifications (Admin Messages) Endpoints ───────────

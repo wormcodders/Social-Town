@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
   <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/css/base.css">
-  <link rel="stylesheet" href="/css/dashboard.css">
+  <link rel="stylesheet" href="/css/dashboard.css?v=2.5">
 </head>
 <body class="dashboard-page">
   <!-- Top Notification Bar (Dashboard Only) -->
@@ -156,7 +156,10 @@
 
         <div class="universal-search-box">
           <i class="fas fa-search"></i>
-          <input type="text" id="universalSearchInput" placeholder="Search community profiles...">
+          <input type="text" id="universalSearchInput" placeholder="Search profiles or paste photo...">
+          <button type="button" class="face-search-trigger-btn" id="universalFaceSearchBtn" title="Search by face / image" aria-label="Search by face or image">
+            <i class="fas fa-camera"></i>
+          </button>
         </div>
       </div>
 
@@ -219,6 +222,9 @@
           </div>
         </div>
       </div>
+
+      <!-- Active Face Search Banner & Deep Search Fallback -->
+      <div class="face-search-status-bar hidden" id="faceSearchStatusBar"></div>
 
       <!-- Universal Profiles Grid -->
       <div class="universal-grid" id="universalGrid">
@@ -562,6 +568,7 @@
   <script src="/js/toast.js"></script>
   <script src="/js/components/media-watermark.js"></script>
   <script src="/js/components/top-notification-bar.js"></script>
-  <script src="/js/dashboard.js"></script>
+  <script src="/js/components/face-search.js?v=1.1"></script>
+  <script src="/js/dashboard.js?v=2.5"></script>
 </body>
 </html>

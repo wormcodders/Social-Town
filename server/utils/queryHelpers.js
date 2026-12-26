@@ -155,6 +155,143 @@ async function getSubjectEngagementRank(subjectId) {
   `, [subjectId]);
 }
 
+/**
+ * Hydrate full profile cards (stats, following flag, top 3 preview media)
+ * for a bounded list of subject IDs while preserving the caller's ordering.
+ */
+async function fetchHydratedSubjectCardsByIds(orderedIds = [], currentUserId = 0) {
+  const cleanIds = [];
+  const seen = new Set();
+  for (const rawId of Array.isArray(orderedIds) ? orderedIds : []) {
+    const id = Number(rawId);
+    if (Number.isFinite(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      cleanIds.push(id);
+    }
+  }
+  if (cleanIds.length === 0) return [];
+
+  const placeholders = cleanIds.map(() => '?').join(',');
+  const uid = Number(currentUserId) || 0;
+
+  const rows = await dbAll(`
+    WITH media_stats AS (
+      SELECT subject_id,
+        COUNT(*) as media_count,
+        COALESCE(SUM(share_count), 0) as total_shares
+      FROM media
+      WHERE subject_id IN (${placeholders})
+      GROUP BY subject_id
+    ),
+    follow_stats AS (
+      SELECT subject_id, COUNT(*) as follower_count
+      FROM subject_follows
+      WHERE subject_id IN (${placeholders})
+      GROUP BY subject_id
+    ),
+    like_stats AS (
+      SELECT m.subject_id,
+        COUNT(*) as total_likes,
+        SUM(CASE WHEN l.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as likes_24h
+      FROM likes l
+      JOIN media m ON m.id = l.media_id
+      WHERE m.subject_id IN (${placeholders})
+      GROUP BY m.subject_id
+    ),
+    comment_stats AS (
+      SELECT m.subject_id,
+        COUNT(*) as total_comments,
+        SUM(CASE WHEN c.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as comments_24h
+      FROM comments c
+      JOIN media m ON m.id = c.media_id
+      WHERE m.subject_id IN (${placeholders})
+      GROUP BY m.subject_id
+    ),
+    share_stats_24h AS (
+      SELECT sh.subject_id,
+        SUM(CASE WHEN sh.created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as shares_24h
+      FROM media_shares sh
+      WHERE sh.subject_id IN (${placeholders})
+      GROUP BY sh.subject_id
+    )
+    SELECT
+      ${getSubjectCardColumns('s')},
+      u.username as creator_username,
+      COALESCE(ms.media_count, 0) as media_count,
+      COALESCE(fs.follower_count, 0) as follower_count,
+      COALESCE(ls.total_likes, 0) as total_likes,
+      COALESCE(ls.likes_24h, 0) as likes_24h,
+      COALESCE(cs.comments_24h, 0) as comments_24h,
+      COALESCE(shs.shares_24h, 0) as shares_24h,
+      (COALESCE(ls.likes_24h, 0) + COALESCE(cs.comments_24h, 0) + COALESCE(shs.shares_24h, 0)) as engagement_24h,
+      (COALESCE(ls.total_likes, 0) + COALESCE(cs.total_comments, 0) + COALESCE(ms.total_shares, 0)) as total_engagement,
+      EXISTS(SELECT 1 FROM subject_follows sf WHERE sf.subject_id = s.id AND sf.user_id = ?) as is_following
+    FROM subjects s
+    LEFT JOIN users u ON u.id = s.user_id
+    LEFT JOIN media_stats ms ON ms.subject_id = s.id
+    LEFT JOIN follow_stats fs ON fs.subject_id = s.id
+    LEFT JOIN like_stats ls ON ls.subject_id = s.id
+    LEFT JOIN comment_stats cs ON cs.subject_id = s.id
+    LEFT JOIN share_stats_24h shs ON shs.subject_id = s.id
+    WHERE s.id IN (${placeholders}) AND s.is_active = 1
+  `, [
+    ...cleanIds,
+    ...cleanIds,
+    ...cleanIds,
+    ...cleanIds,
+    ...cleanIds,
+    uid,
+    ...cleanIds
+  ]);
+
+  const rawPreviewMap = await fetchPreviewMediaMap(cleanIds, 3);
+  const byId = new Map();
+
+  for (const s of rows || []) {
+    const cleanedMedia = (rawPreviewMap[s.id] || []).map(m => {
+      const isEmbed = m.thumb_url && /(?:streamtape\.(?:com|to|net)|streamta\.pe|strcloud\.link)/i.test(m.thumb_url);
+      const cleanThumb = (!isEmbed && m.thumb_url) ? m.thumb_url : (m.type === 'image' ? m.original_url : '');
+      return {
+        id: m.id,
+        type: m.type,
+        thumb_url: cleanThumb,
+        thumbnail_url: cleanThumb,
+        backup_url: m.backup_url || '',
+        original_url: m.original_url,
+        url: m.original_url,
+        caption: m.caption || ''
+      };
+    });
+
+    byId.set(Number(s.id), {
+      id: s.id,
+      name: s.name,
+      slug: s.slug,
+      bio: s.bio || '',
+      country: s.country || '',
+      age: s.age || null,
+      creator_username: s.creator_username || null,
+      is_following: Boolean(s.is_following),
+      media_count: Number(s.media_count || 0),
+      follower_count: Number(s.follower_count || 0),
+      like_count: Number(s.total_likes || 0),
+      total_likes: Number(s.total_likes || 0),
+      likes_24h: Number(s.likes_24h || 0),
+      comments_24h: Number(s.comments_24h || 0),
+      shares_24h: Number(s.shares_24h || 0),
+      engagement_24h: Number(s.engagement_24h || 0),
+      avatar_url: s.avatar_url || '',
+      is_featured: s.is_featured,
+      is_active: s.is_active,
+      created_at: s.created_at,
+      media: cleanedMedia,
+      preview_media: cleanedMedia
+    });
+  }
+
+  return cleanIds.map(id => byId.get(id)).filter(Boolean);
+}
+
 module.exports = {
   getSubjectCardColumns,
   getSubjectSafeColumns,
@@ -163,5 +300,6 @@ module.exports = {
   fetchPreviewMediaMap,
   getOrSetCache,
   invalidateCache,
-  getSubjectEngagementRank
+  getSubjectEngagementRank,
+  fetchHydratedSubjectCardsByIds
 };

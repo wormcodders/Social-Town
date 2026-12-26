@@ -53,6 +53,9 @@ class HomePage {
     // Setup event listeners for tabs, filters, sorting & search
     this.setupEventListeners();
 
+    // Initialize shared face / image search controller
+    this.initFaceSearch();
+
     // Load initial profiles grid
     await this.loadProfiles();
   }
@@ -313,7 +316,11 @@ class HomePage {
       tabAll?.classList.remove('active');
       trendingSubbar?.classList.remove('hidden');
       allSubbar?.classList.add('hidden');
-      this.loadProfiles();
+      if (this.faceSearch?.isActive) {
+        this.faceSearch.rerunWithCurrentState();
+      } else {
+        this.loadProfiles();
+      }
     });
 
     tabAll?.addEventListener('click', () => {
@@ -323,7 +330,11 @@ class HomePage {
       tabTrending?.classList.remove('active');
       allSubbar?.classList.remove('hidden');
       trendingSubbar?.classList.add('hidden');
-      this.loadProfiles();
+      if (this.faceSearch?.isActive) {
+        this.faceSearch.rerunWithCurrentState();
+      } else {
+        this.loadProfiles();
+      }
     });
 
     // Trending Subbar Sort Pills
@@ -334,6 +345,10 @@ class HomePage {
         pill.classList.add('active');
         this.trendingSort = pill.dataset.sort || 'trending';
         this.page = 1;
+        if (this.faceSearch?.isActive) {
+          window.Toast?.show('Face search results are sorted by highest match %', { type: 'info' });
+          return;
+        }
         if (this.currentSubtab === 'trending') {
           this.loadProfiles();
         }
@@ -345,7 +360,9 @@ class HomePage {
     countrySelect?.addEventListener('change', (e) => {
       this.selectedCountry = e.target.value;
       this.page = 1;
-      if (this.currentSubtab === 'all') {
+      if (this.faceSearch?.isActive && this.currentSubtab === 'all') {
+        this.faceSearch.rerunWithCurrentState();
+      } else if (this.currentSubtab === 'all') {
         this.loadProfiles();
       }
     });
@@ -358,7 +375,9 @@ class HomePage {
         pill.classList.add('active');
         this.selectedAgeGroup = pill.dataset.age || '';
         this.page = 1;
-        if (this.currentSubtab === 'all') {
+        if (this.faceSearch?.isActive && this.currentSubtab === 'all') {
+          this.faceSearch.rerunWithCurrentState();
+        } else if (this.currentSubtab === 'all') {
           this.loadProfiles();
         }
       });
@@ -369,6 +388,10 @@ class HomePage {
     sortSelect?.addEventListener('change', (e) => {
       this.allSort = e.target.value;
       this.page = 1;
+      if (this.faceSearch?.isActive) {
+        window.Toast?.show('Face search results are sorted by highest match %', { type: 'info' });
+        return;
+      }
       if (this.currentSubtab === 'all') {
         this.loadProfiles();
       }
@@ -389,7 +412,12 @@ class HomePage {
         if (navSearchInput && navSearchInput.value !== val) {
           navSearchInput.value = val;
         }
-        this.loadProfiles();
+        if (this.searchQuery && this.faceSearch?.isActive) {
+          this.faceSearch.clear({ triggerCallback: false });
+        }
+        if (!this.faceSearch?.isActive) {
+          this.loadProfiles();
+        }
       }, 300);
     };
 
@@ -400,6 +428,103 @@ class HomePage {
     if (navSearchInput) {
       navSearchInput.addEventListener('input', (e) => handleSearch(e.target.value));
     }
+  }
+
+  /**
+   * Initialize shared Face / Image Search controller
+   */
+  initFaceSearch() {
+    if (!window.FaceSearchController) return;
+    this.faceSearch = new window.FaceSearchController({
+      endpoint: '/api/public/subjects/face-search',
+      statusContainerId: 'faceSearchStatusBar',
+      triggerSelectors: ['#universalFaceSearchBtn', '#navFaceSearchBtn'],
+      pasteInputSelectors: ['#universalSearchInput', '#search-input'],
+      getFilters: () => ({
+        country: this.currentSubtab === 'all' ? this.selectedCountry : '',
+        ageGroup: this.currentSubtab === 'all' ? this.selectedAgeGroup : '',
+      }),
+      onLoading: (loading, { deepSearch } = {}) => {
+        if (!loading) return;
+        const grid = document.getElementById('universalGrid');
+        const emptyEl = document.getElementById('empty-state');
+        const errorEl = document.getElementById('error-state');
+        const paginationEl = document.getElementById('universalPagination');
+        if (emptyEl) emptyEl.classList.add('hidden');
+        if (errorEl) errorEl.classList.add('hidden');
+        if (paginationEl) paginationEl.style.display = 'none';
+        if (grid) {
+          grid.innerHTML = `
+            <div style="grid-column: 1 / -1; text-align: center; padding: 48px 20px; color: var(--dash-text-muted);">
+              <i class="fas fa-spinner fa-spin fa-2x"></i>
+              <p style="margin-top: 12px;">${deepSearch ? 'Deep searching avatars & gallery photos...' : 'Analyzing face & matching profiles...'}</p>
+            </div>
+          `;
+        }
+      },
+      onResults: (data) => {
+        // Clear text inputs so search mode stays unambiguous
+        this.searchQuery = '';
+        const universalSearchInput = document.getElementById('universalSearchInput');
+        const navSearchInput = document.getElementById('search-input');
+        if (universalSearchInput) universalSearchInput.value = '';
+        if (navSearchInput) navSearchInput.value = '';
+
+        const grid = document.getElementById('universalGrid');
+        const emptyEl = document.getElementById('empty-state');
+        const errorEl = document.getElementById('error-state');
+        const paginationEl = document.getElementById('universalPagination');
+        if (errorEl) errorEl.classList.add('hidden');
+        if (paginationEl) paginationEl.style.display = 'none';
+
+        this.subjects = data.subjects || [];
+        if (!grid) return;
+
+        if (this.subjects.length === 0) {
+          if (emptyEl) emptyEl.classList.add('hidden');
+          const deepCta = data.suggestDeepSearch
+            ? `<button type="button" class="face-search-empty-deep-btn" id="homeEmptyDeepSearchBtn">
+                 <i class="fas fa-layer-group"></i> Try Deep Search (Scan All Gallery Photos)
+               </button>`
+            : '';
+          grid.innerHTML = `
+            <div class="face-search-empty-card" style="grid-column: 1 / -1;">
+              <i class="fas fa-user-slash"></i>
+              <h3>No matching profiles found</h3>
+              <p>${data.suggestDeepSearch
+                ? 'No avatar matched 60% or higher. Try Deep Search to scan all saved gallery photos.'
+                : 'Try a clearer front-facing photo or adjust your country/age filters.'}</p>
+              <div class="face-search-empty-actions">
+                ${deepCta}
+                <button type="button" class="face-search-empty-clear-btn" id="homeEmptyFaceClearBtn">Clear Face Search</button>
+              </div>
+            </div>
+          `;
+          document.getElementById('homeEmptyDeepSearchBtn')?.addEventListener('click', () => {
+            this.faceSearch.rerunWithCurrentState({ deepSearch: true });
+          });
+          document.getElementById('homeEmptyFaceClearBtn')?.addEventListener('click', () => {
+            this.faceSearch.clear({ triggerCallback: true });
+          });
+          return;
+        }
+
+        if (emptyEl) emptyEl.classList.add('hidden');
+        grid.innerHTML = this.subjects
+          .map(s => window.FaceSearchController.wrapTileWithMatchHeader(this.renderUniversalProfileCard(s), s))
+          .join('');
+        this.bindUniversalCardEvents();
+      },
+      onError: () => {
+        if (!this.faceSearch.isActive) {
+          this.loadProfiles();
+        }
+      },
+      onClear: () => {
+        this.page = 1;
+        this.loadProfiles();
+      }
+    });
   }
 
   /**

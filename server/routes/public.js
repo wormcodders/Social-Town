@@ -5,6 +5,7 @@ const { optionalAuth, getUserById } = require('../middleware/userAuth');
 const { asyncHandler } = require('../middleware/errors');
 const { commentSchema, sanitizeText, sanitizeRedirectLinks, sanitizeDownloadLinks } = require('../utils/security');
 const trafficAnalytics = require('../utils/trafficAnalytics');
+const faceSearch = require('../utils/faceSearch');
 const {
   getSubjectCardColumns,
   getSubjectSafeColumns,
@@ -370,6 +371,11 @@ router.get('/subjects', optionalAuth, asyncHandler(async (req, res) => {
     console.error('Error fetching subjects:', err);
     res.status(500).json({ error: 'Failed to fetch subjects' });
   }
+}));
+
+// POST /api/public/subjects/face-search - Search profiles by uploaded face/image (guests + users, rate-limited)
+router.post('/subjects/face-search', optionalAuth, asyncHandler(async (req, res) => {
+  await faceSearch.handleFaceSearchRequest(req, res, { scope: 'public' });
 }));
 
 // GET /api/public/subjects/:slug - get single subject with media

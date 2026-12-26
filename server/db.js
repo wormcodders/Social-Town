@@ -1342,6 +1342,26 @@ async function waitForBoot() {
 }
 
 /**
+ * Run a callback with a dedicated PostgreSQL client when Supabase is active
+ * (e.g. for transaction-local settings like hnsw.iterative_scan).
+ * Returns null if SQLite is active.
+ */
+async function withPgClient(fn) {
+  if (bootInitPromise) {
+    try { await bootInitPromise; } catch (_) {}
+  }
+  if (activeEngine !== 'supabase' || !pgPool) {
+    return null;
+  }
+  const client = await pgPool.connect();
+  try {
+    return await fn(client);
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * Persist an error event into the error_logs table.
  */
 async function logSystemError(type, message, details = '', path = '') {
@@ -1377,5 +1397,6 @@ module.exports = {
   runSupabaseMigrations,
   getActiveEngine,
   waitForBoot,
+  withPgClient,
   logSystemError
 };
