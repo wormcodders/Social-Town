@@ -3,6 +3,25 @@ const path = require('path');
 // Load environment variables relative to project root
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
+function normalizeDatabaseProvider(raw, hasDbUrl = false) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'local' || val === 'sqlite') return 'local';
+  if (val === 'cloud' || val === 'supabase' || val === 'aiven' || val === 'postgres' || val === 'postgresql') return 'cloud';
+  return hasDbUrl ? 'cloud' : 'local';
+}
+
+function isLocalDatabaseProvider(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  return val === 'local' || val === 'sqlite';
+}
+
+function isCloudDatabaseProvider(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  return val === 'cloud' || val === 'supabase' || val === 'aiven' || val === 'postgres' || val === 'postgresql';
+}
+
+const rawEnvDatabaseUrl = (process.env.DATABASE_URL || '').trim();
+
 module.exports = {
   // Server
   PORT: parseInt(process.env.PORT || '3010', 10),
@@ -15,11 +34,13 @@ module.exports = {
   ADMIN_JWT_SECRET: process.env.ADMIN_JWT_SECRET || 'dev-admin-jwt-secret',
   ADMIN_JWT_EXPIRES_IN: process.env.ADMIN_JWT_EXPIRES_IN || '7d',
 
-  // Database (Supabase IPv4 Pooler default to support platforms without IPv6 like Render)
+  // Database (Cloud PostgreSQL [Supabase / Aiven] via DATABASE_URL, or local SQLite)
   DB_PATH: process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.resolve(__dirname, '../data/app.db'),
-  DATABASE_URL: process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || 'postgresql://postgres.vamibxeskqpgwastdzal:Mediashare%40123@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres',
-  SUPABASE_DATABASE_URL: process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL || 'postgresql://postgres.vamibxeskqpgwastdzal:Mediashare%40123@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres',
-  DATABASE_PROVIDER: process.env.DATABASE_PROVIDER || 'supabase',
+  DATABASE_URL: rawEnvDatabaseUrl,
+  DATABASE_PROVIDER: normalizeDatabaseProvider(process.env.DATABASE_PROVIDER, Boolean(rawEnvDatabaseUrl)),
+  normalizeDatabaseProvider,
+  isLocalDatabaseProvider,
+  isCloudDatabaseProvider,
 
   // Cloud Storage (Streamtape, ImgLink & Catbox)
   STORAGE_PROVIDER: process.env.STORAGE_PROVIDER || 'cloud',

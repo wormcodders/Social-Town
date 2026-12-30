@@ -13,8 +13,8 @@ const {
  * Retrieve current AI & Cloud configuration from the database.
  */
 async function getAISettings() {
-  const envSupabase = config.SUPABASE_DATABASE_URL || config.DATABASE_URL || '';
-  const defaultDbProvider = config.DATABASE_PROVIDER || (envSupabase ? 'supabase' : 'sqlite');
+  const envDbUrl = config.DATABASE_URL || '';
+  const defaultDbProvider = config.DATABASE_PROVIDER || (envDbUrl ? 'cloud' : 'local');
   const defaultStorageProvider = config.STORAGE_PROVIDER || 'cloud';
   const envFallback = {
     IMGLINK_API_KEY: config.IMGLINK_API_KEY || '',
@@ -43,7 +43,7 @@ async function getAISettings() {
         streamtape_login: row.streamtape_login || config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
         streamtape_key: row.streamtape_key || config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
         storage_provider: row.storage_provider || defaultStorageProvider,
-        supabase_connection_string: row.supabase_connection_string || envSupabase,
+        supabase_connection_string: row.supabase_connection_string || envDbUrl,
         database_provider: row.database_provider || defaultDbProvider
       };
     }
@@ -70,7 +70,7 @@ async function getAISettings() {
     streamtape_login: config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
     streamtape_key: config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
     storage_provider: defaultStorageProvider,
-    supabase_connection_string: envSupabase,
+    supabase_connection_string: envDbUrl,
     database_provider: defaultDbProvider
   };
 }
@@ -219,12 +219,12 @@ async function updateAISettings(settings) {
     }
   } catch (_) {}
 
-  // If switching database provider to Supabase, activate it
-  if (updated.database_provider === 'supabase' && updated.supabase_connection_string) {
+  // If switching database provider to Cloud PostgreSQL (Supabase / Aiven), activate it
+  if (config.isCloudDatabaseProvider(updated.database_provider) && updated.supabase_connection_string) {
     try {
       await initSupabase(updated.supabase_connection_string);
     } catch (dbErr) {
-      console.warn('[updateAISettings] Failed to switch to Supabase:', dbErr.message);
+      console.warn('[updateAISettings] Failed to switch to Cloud PostgreSQL:', dbErr.message);
     }
   }
 

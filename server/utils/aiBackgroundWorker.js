@@ -4,11 +4,8 @@ const { dbGet, dbRun, dbAll, logSystemError } = require('../db');
 const aiService = require('./aiService');
 const {
   getAISettings,
-  compareFaces,
   extractVideoFirstFrame,
-  detectFaceEmbedding,
-  computeCosineSimilarity,
-  isDetectFacesInCooldown
+  computeCosineSimilarity
 } = aiService;
 
 const AI_TASK_TIMEOUT_MS = parseInt(process.env.AI_TASK_TIMEOUT_MS || '180000', 10);
@@ -22,6 +19,7 @@ const ERROR_LOG_THROTTLE_MS = 5 * 60 * 1000;
 const queue = [];
 const queuedKeys = new Set();
 const retryBackoff = new Map();
+const mediaNoFaceSessionSkip = new Set();
 let isProcessing = false;
 let currentTaskKey = null;
 let currentTaskStartedAt = null;
@@ -164,7 +162,7 @@ function getWorkerStatus() {
     queueLength: queue.length,
     currentTaskKey,
     currentTaskAgeMs: currentTaskStartedAt ? Date.now() - currentTaskStartedAt : 0,
-    detectFacesInCooldown: isDetectFacesInCooldown(),
+    detectFacesInCooldown: aiService.isDetectFacesInCooldown(),
     backoffCount: retryBackoff.size,
     lastCompletedAt,
     lastError
@@ -180,11 +178,15 @@ function getWorkerStatus() {
 async function runSubjectUniquenessCheck(subjectId, options = {}) {
   const taskKey = `subject:${subjectId}`;
   const settings = await getAISettings();
-  const subject = await dbGet('SELECT id, name, avatar_url, embedding FROM subjects WHERE id = ?', [subjectId]);
+  const detectFn = options.detectFaceEmbeddingFn || ((...args) => aiService.detectFaceEmbedding(...args));
+  const subject = await dbGet(
+    'SELECT id, name, avatar_url, embedding, avatar_face_status FROM subjects WHERE id = ?',
+    [subjectId]
+  );
   if (!subject || !subject.avatar_url) {
     console.log(`[AI Worker Stage 1] Subject ${subjectId} has no avatar, setting uniqueness to 100%`);
     await dbRun(
-      'UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL WHERE id = ?',
+      "UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL, avatar_face_status = 'no_avatar' WHERE id = ?",
       [subjectId]
     );
     clearRetryState(taskKey);
@@ -193,21 +195,19 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
 
   // 1. Ensure subject has cached 512-dim embedding (skip if force-refreshed without embedding)
   let subjectEmbedding = null;
-  if (subject.embedding && !options.ignoreCachedEmbedding) {
-    try {
-      const parsed = typeof subject.embedding === 'string' ? JSON.parse(subject.embedding) : subject.embedding;
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        subjectEmbedding = parsed;
-      }
-    } catch (_) {
-      subjectEmbedding = null;
+  if (Array.isArray(options.precomputedEmbedding) && options.precomputedEmbedding.length > 0) {
+    subjectEmbedding = options.precomputedEmbedding;
+    if (!subject.embedding || options.ignoreCachedEmbedding) {
+      await dbRun('UPDATE subjects SET embedding = ? WHERE id = ?', [JSON.stringify(subjectEmbedding), subjectId]);
     }
+  } else if (subject.embedding && !options.ignoreCachedEmbedding) {
+    subjectEmbedding = parseEmbeddingVector(subject.embedding);
   }
 
   let avatarNoFace = false;
   if (!subjectEmbedding) {
     console.log(`[AI Worker Stage 1] Extracting 512-dim face embedding for subject "${subject.name}" (ID ${subjectId})...`);
-    const embRes = await detectFaceEmbedding(subject.avatar_url);
+    const embRes = await detectFn(subject.avatar_url, { bypassCooldown: Boolean(options.bypassCooldown) });
     if (embRes && embRes.success && Array.isArray(embRes.embedding) && embRes.embedding.length > 0) {
       subjectEmbedding = embRes.embedding;
       await dbRun('UPDATE subjects SET embedding = ? WHERE id = ?', [JSON.stringify(subjectEmbedding), subjectId]);
@@ -222,7 +222,7 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
 
   if (avatarNoFace) {
     await dbRun(
-      'UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL WHERE id = ?',
+      "UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL, avatar_face_status = 'no_face' WHERE id = ?",
       [subjectId]
     );
     clearRetryState(taskKey);
@@ -231,13 +231,18 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
 
   // 2. Query all other active subjects with avatars
   const others = await dbAll(
-    "SELECT id, name, avatar_url, embedding FROM subjects WHERE id != ? AND avatar_url IS NOT NULL AND avatar_url != '' AND is_active = 1",
+    "SELECT id, name, avatar_url, embedding, avatar_face_status FROM subjects WHERE id != ? AND avatar_url IS NOT NULL AND avatar_url != '' AND is_active = 1",
     [subjectId]
   );
 
   if (!others || others.length === 0) {
+    if (!subjectEmbedding) {
+      recordTransientFailure(taskKey);
+      console.warn(`[AI Worker Stage 1] Subject "${subject.name}" embedding unavailable and no other active profiles; leaving pending retry.`);
+      return { subjectEmbedding: null, transientError: true };
+    }
     await dbRun(
-      'UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL WHERE id = ?',
+      "UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL, avatar_face_status = 'checked' WHERE id = ?",
       [subjectId]
     );
     clearRetryState(taskKey);
@@ -247,79 +252,86 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
 
   console.log(`[AI Worker Stage 1] Comparing subject "${subject.name}" avatar against ${others.length} other profile(s)...`);
 
+  const threshold = settings.face_duplicate_threshold ?? 75.0;
   let maxMatch = 0;
   let matchedSubject = null;
   let successfulComparisons = 0;
   let consecutiveTransientErrors = 0;
+  let transientComparisonFailures = 0;
   let abortedDueToErrors = false;
 
   for (const other of others) {
     let matchPercent = null;
-    let otherEmbedding = null;
-    if (other.embedding) {
-      try {
-        const parsedOther = typeof other.embedding === 'string' ? JSON.parse(other.embedding) : other.embedding;
-        if (Array.isArray(parsedOther) && parsedOther.length > 0) {
-          otherEmbedding = parsedOther;
-        }
-      } catch (_) {
-        otherEmbedding = null;
-      }
-    }
+    if (other.avatar_face_status === 'no_face') {
+      matchPercent = 0;
+      successfulComparisons++;
+      consecutiveTransientErrors = 0;
+    } else {
+      let otherEmbedding = parseEmbeddingVector(other.embedding);
 
-    if (subjectEmbedding) {
-      let otherNoFace = false;
-      if (!otherEmbedding) {
-        const otherEmbRes = await detectFaceEmbedding(other.avatar_url);
-        if (otherEmbRes && otherEmbRes.success && Array.isArray(otherEmbRes.embedding) && otherEmbRes.embedding.length > 0) {
-          otherEmbedding = otherEmbRes.embedding;
-          await dbRun('UPDATE subjects SET embedding = ? WHERE id = ?', [JSON.stringify(otherEmbedding), other.id]);
-        } else if (otherEmbRes && otherEmbRes.noFace) {
-          otherNoFace = true;
+      if (subjectEmbedding) {
+        let otherNoFace = false;
+        if (!otherEmbedding) {
+          const otherEmbRes = await detectFn(other.avatar_url, { bypassCooldown: Boolean(options.bypassCooldown) });
+          if (otherEmbRes && otherEmbRes.success && Array.isArray(otherEmbRes.embedding) && otherEmbRes.embedding.length > 0) {
+            otherEmbedding = otherEmbRes.embedding;
+            await dbRun('UPDATE subjects SET embedding = ? WHERE id = ?', [JSON.stringify(otherEmbedding), other.id]);
+          } else if (otherEmbRes && otherEmbRes.noFace) {
+            otherNoFace = true;
+            await dbRun(
+              "UPDATE subjects SET uniqueness_score = COALESCE(uniqueness_score, 100.0), duplicate_match_percent = COALESCE(duplicate_match_percent, 0), avatar_face_status = 'no_face' WHERE id = ? AND COALESCE(CAST(embedding AS TEXT), '') = ''",
+              [other.id]
+            ).catch(() => {});
+          }
+        }
+
+        if (otherEmbedding) {
+          const sim = computeCosineSimilarity(subjectEmbedding, otherEmbedding);
+          matchPercent = Math.max(0, Math.min(100, Math.round(sim * 1000) / 10));
+          successfulComparisons++;
+          consecutiveTransientErrors = 0;
+        } else if (otherNoFace) {
+          matchPercent = 0;
+          successfulComparisons++;
+          consecutiveTransientErrors = 0;
         }
       }
 
-      if (otherEmbedding) {
-        const sim = computeCosineSimilarity(subjectEmbedding, otherEmbedding);
-        matchPercent = Math.max(0, Math.min(100, Math.round(sim * 1000) / 10));
-        successfulComparisons++;
-        consecutiveTransientErrors = 0;
-      } else if (otherNoFace) {
-        matchPercent = 0;
-        successfulComparisons++;
-        consecutiveTransientErrors = 0;
-      }
-    }
-
-    // Fallback to pairwise /compare_faces when embeddings aren't available (e.g. /detect_faces is in cooldown)
-    if (matchPercent === null) {
-      const result = await compareFaces(subject.avatar_url, other.avatar_url);
-      if (result.success) {
-        matchPercent = result.percent;
-        successfulComparisons++;
-        consecutiveTransientErrors = 0;
-      } else if (result.noFace) {
-        if (result.referenceNoFace) {
-          // Reference avatar has no detectable face — no need to check remaining profiles
-          await dbRun(
-            'UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL WHERE id = ?',
-            [subjectId]
-          );
-          clearRetryState(taskKey);
-          return { subjectEmbedding: null, uniqueness_score: 100.0, maxMatch: 0, matchedSubject: null, noFace: true };
-        }
-        matchPercent = 0;
-        successfulComparisons++;
-        consecutiveTransientErrors = 0;
-      } else if (result.transientError === false) {
-        console.warn(`[AI Worker Stage 1] Skipping comparison with subject ${other.id} (unreadable image): ${result.error}`);
-      } else {
-        consecutiveTransientErrors++;
-        if (consecutiveTransientErrors >= 3) {
-          abortedDueToErrors = true;
-          console.warn(`[AI Worker Stage 1] Aborting uniqueness check for subject ${subjectId} after ${consecutiveTransientErrors} consecutive API errors: ${result.error}`);
-          logThrottledFaceError(`Subject uniqueness check paused due to Face API error: ${result.error}`, { subjectId }, 'runSubjectUniquenessCheck');
-          break;
+      // Fallback to pairwise /compare_faces when embeddings aren't available (e.g. /detect_faces is in cooldown)
+      if (matchPercent === null) {
+        if (options.skipPairwiseFallback) {
+          transientComparisonFailures++;
+        } else {
+          const result = await aiService.compareFaces(subject.avatar_url, other.avatar_url);
+          if (result.success) {
+            matchPercent = result.percent;
+            successfulComparisons++;
+            consecutiveTransientErrors = 0;
+          } else if (result.noFace) {
+            if (result.referenceNoFace) {
+              // Reference avatar has no detectable face — no need to check remaining profiles
+              await dbRun(
+                "UPDATE subjects SET uniqueness_score = 100.0, duplicate_match_percent = 0, duplicate_match_subject_id = NULL, avatar_face_status = 'no_face' WHERE id = ?",
+                [subjectId]
+              );
+              clearRetryState(taskKey);
+              return { subjectEmbedding: null, uniqueness_score: 100.0, maxMatch: 0, matchedSubject: null, noFace: true };
+            }
+            matchPercent = 0;
+            successfulComparisons++;
+            consecutiveTransientErrors = 0;
+          } else if (result.transientError === false) {
+            console.warn(`[AI Worker Stage 1] Skipping comparison with subject ${other.id} (unreadable image): ${result.error}`);
+          } else {
+            consecutiveTransientErrors++;
+            transientComparisonFailures++;
+            if (consecutiveTransientErrors >= 3) {
+              abortedDueToErrors = true;
+              console.warn(`[AI Worker Stage 1] Aborting uniqueness check for subject ${subjectId} after ${consecutiveTransientErrors} consecutive API errors: ${result.error}`);
+              logThrottledFaceError(`Subject uniqueness check paused due to Face API error: ${result.error}`, { subjectId }, 'runSubjectUniquenessCheck');
+              break;
+            }
+          }
         }
       }
     }
@@ -330,11 +342,13 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
     }
   }
 
-  if (abortedDueToErrors || successfulComparisons === 0) {
+  if (abortedDueToErrors || successfulComparisons === 0 || (transientComparisonFailures > 0 && maxMatch < threshold)) {
     recordTransientFailure(taskKey);
+    console.warn(`[AI Worker Stage 1] Deferring uniqueness write for subject ${subjectId} (${successfulComparisons} ok, ${transientComparisonFailures} transient failures, maxMatch=${maxMatch}%)`);
     return {
       subjectEmbedding,
-      transientError: true
+      transientError: true,
+      transientComparisonFailures
     };
   }
 
@@ -342,13 +356,13 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
 
   // Calculate Uniqueness Score: uniqueness = 100 - maxMatch%
   const uniquenessScore = Math.max(0, Math.min(100, Math.round((100 - maxMatch) * 10) / 10));
-  const threshold = settings.face_duplicate_threshold ?? 75.0;
+  const nextFaceStatus = subjectEmbedding ? 'checked' : 'fallback_checked';
 
-  console.log(`[AI Worker Stage 1] Subject "${subject.name}" (ID ${subjectId}): Max Avatar Match = ${maxMatch}% -> Uniqueness Score = ${uniquenessScore}%`);
+  console.log(`[AI Worker Stage 1] Subject "${subject.name}" (ID ${subjectId}): Max Avatar Match = ${maxMatch}% -> Uniqueness Score = ${uniquenessScore}% (${nextFaceStatus})`);
 
   await dbRun(
-    'UPDATE subjects SET uniqueness_score = ?, duplicate_match_percent = ?, duplicate_match_subject_id = ? WHERE id = ?',
-    [uniquenessScore, maxMatch, matchedSubject ? matchedSubject.id : null, subjectId]
+    'UPDATE subjects SET uniqueness_score = ?, duplicate_match_percent = ?, duplicate_match_subject_id = ?, avatar_face_status = ? WHERE id = ?',
+    [uniquenessScore, maxMatch, matchedSubject ? matchedSubject.id : null, nextFaceStatus, subjectId]
   );
 
   // If match exceeds duplicate threshold, record alert in face_matches under duplicate profile
@@ -369,13 +383,19 @@ async function runSubjectUniquenessCheck(subjectId, options = {}) {
         [maxMatch, existing.id]
       );
     }
+  } else {
+    await dbRun(
+      "DELETE FROM face_matches WHERE type = 'duplicate_profile' AND subject_id = ? AND status != 'dismissed'",
+      [subjectId]
+    ).catch(() => {});
   }
 
   return {
     subjectEmbedding,
     uniqueness_score: uniquenessScore,
     maxMatch,
-    matchedSubject
+    matchedSubject,
+    avatarFaceStatus: nextFaceStatus
   };
 }
 
@@ -420,12 +440,16 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
   }
 
   if (!subjectEmb) {
-    const embRes = await detectFaceEmbedding(subject.avatar_url);
+    const embRes = await aiService.detectFaceEmbedding(subject.avatar_url);
     if (embRes && embRes.success && Array.isArray(embRes.embedding) && embRes.embedding.length > 0) {
       subjectEmb = embRes.embedding;
       await dbRun('UPDATE subjects SET embedding = ? WHERE id = ?', [JSON.stringify(subjectEmb), subject.id]);
     } else if (embRes && embRes.noFace) {
       console.log(`[AI Worker Stage 2] Subject avatar has no detectable face for media ID ${mediaId}`);
+      await dbRun(
+        "UPDATE subjects SET uniqueness_score = COALESCE(uniqueness_score, 100.0), duplicate_match_percent = COALESCE(duplicate_match_percent, 0), avatar_face_status = 'no_face' WHERE id = ? AND COALESCE(CAST(embedding AS TEXT), '') = ''",
+        [subject.id]
+      ).catch(() => {});
       await dbRun(
         "UPDATE media SET face_match_percent = 0, face_match_status = 'no_face', face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
         [mediaId]
@@ -514,7 +538,7 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
   }
 
   if (subjectEmb && !mediaEmbedding) {
-    const mediaEmbRes = await detectFaceEmbedding(mediaImagePath);
+    const mediaEmbRes = await aiService.detectFaceEmbedding(mediaImagePath);
     if (mediaEmbRes && mediaEmbRes.success && Array.isArray(mediaEmbRes.embedding) && mediaEmbRes.embedding.length > 0) {
       mediaEmbedding = mediaEmbRes.embedding;
       await dbRun('UPDATE media SET embedding = ? WHERE id = ?', [JSON.stringify(mediaEmbedding), mediaId]);
@@ -537,7 +561,7 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
     const sim = computeCosineSimilarity(subjectEmb, mediaEmbedding);
     percent = Math.max(0, Math.min(100, Math.round(sim * 1000) / 10));
   } else {
-    const result = await compareFaces(mediaImagePath, subject.avatar_url);
+    const result = await aiService.compareFaces(mediaImagePath, subject.avatar_url);
     if (result.success) {
       percent = result.percent;
     } else if (result.noFace) {
@@ -600,7 +624,7 @@ async function runMediaConsistencyCheck(mediaId, preloadedAvatarEmbedding = null
 function queueTwoStageUploadCheck(subjectId, mediaIds = []) {
   const cleanMediaIds = (Array.isArray(mediaIds) ? mediaIds : []).filter(Boolean);
 
-  if (isDetectFacesInCooldown()) {
+  if (aiService.isDetectFacesInCooldown()) {
     for (const mediaId of cleanMediaIds) {
       queueMediaConsistencyCheck(mediaId);
     }
@@ -661,13 +685,88 @@ function queueMediaConsistencyCheck(mediaId, options = {}) {
 }
 
 /**
- * Recover pending media consistency checks and unchecked subject profiles from the database.
- * Ensures server restarts or transient Face API outages do not leave items permanently stuck at "Analyzing face...".
+ * Extract and persist missing 512-dim embedding for already-classified media (matched/mismatch)
+ * without altering their verified match/mismatch label on edge no-face responses.
  */
-async function recoverPendingFaceChecks({ maxMedia = 100, maxSubjects = 25 } = {}) {
+async function runMediaEmbeddingBackfillItem(mediaId) {
+  const taskKey = `media_emb:${mediaId}`;
+  const media = await dbGet(
+    'SELECT id, subject_id, type, original_url, backup_url, thumb_url, embedding, face_match_status FROM media WHERE id = ?',
+    [mediaId]
+  );
+  if (!media || parseEmbeddingVector(media.embedding)) {
+    clearRetryState(taskKey);
+    return { skipped: 'already_embedded' };
+  }
+  if (!['matched', 'mismatch'].includes(media.face_match_status)) {
+    clearRetryState(taskKey);
+    return { skipped: media.face_match_status || 'not_checked' };
+  }
+
+  const subject = await dbGet(
+    'SELECT id, name, avatar_url, embedding, imglink_account_id, imglink_folder_name FROM subjects WHERE id = ?',
+    [media.subject_id]
+  );
+  const settings = await getAISettings();
+  const resolved = await resolveMediaImageTarget(
+    media,
+    subject,
+    settings,
+    (...args) => aiService.extractVideoFirstFrame(...args)
+  );
+
+  try {
+    if (resolved.frameExtractFailed || !resolved.target) {
+      await dbRun(
+        "UPDATE media SET face_match_status = 'frame_extract_failed', face_match_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [mediaId]
+      );
+      clearRetryState(taskKey);
+      return { frameExtractFailed: true };
+    }
+
+    const embRes = await aiService.detectFaceEmbedding(resolved.target);
+    if (embRes && embRes.success && Array.isArray(embRes.embedding) && embRes.embedding.length > 0) {
+      await dbRun('UPDATE media SET embedding = ? WHERE id = ?', [JSON.stringify(embRes.embedding), mediaId]);
+      clearRetryState(taskKey);
+      return { success: true };
+    }
+    if (embRes && embRes.noFace) {
+      mediaNoFaceSessionSkip.add(mediaId);
+      clearRetryState(taskKey);
+      return { noFace: true };
+    }
+    recordTransientFailure(taskKey);
+    return { transientError: true };
+  } finally {
+    if (resolved.cleanupPath) {
+      await fs.promises.unlink(resolved.cleanupPath).catch(() => {});
+    }
+  }
+}
+
+function queueMediaEmbeddingRetry(mediaId, options = {}) {
+  const force = Boolean(options.force);
+  return enqueue(async () => {
+    const settings = await getAISettings();
+    if (!settings.auto_check_enabled && !force) return;
+    await runMediaEmbeddingBackfillItem(mediaId);
+  }, `media_emb:${mediaId}`, { force });
+}
+
+/**
+ * Recover pending media consistency checks, unchecked/fallback subject profiles,
+ * and missing media/avatar embeddings once Face API /detect_faces recovers.
+ */
+async function recoverPendingFaceChecks({
+  maxMedia = 100,
+  maxSubjects = 25,
+  maxEmbeddingSubjects = 10,
+  maxEmbeddingMedia = 15
+} = {}) {
   const settings = await getAISettings();
   if (!settings.auto_check_enabled) {
-    return { enqueuedMedia: 0, enqueuedSubjects: 0, skipped: 'auto_check_disabled' };
+    return { enqueuedMedia: 0, enqueuedSubjects: 0, enqueuedEmbeddingMedia: 0, skipped: 'auto_check_disabled' };
   }
 
   const pendingMedia = await dbAll(
@@ -676,9 +775,41 @@ async function recoverPendingFaceChecks({ maxMedia = 100, maxSubjects = 25 } = {
   );
 
   const uncheckedSubjects = await dbAll(
-    "SELECT id FROM subjects WHERE avatar_url IS NOT NULL AND avatar_url != '' AND is_active = 1 AND COALESCE(CAST(embedding AS TEXT), '') = '' AND duplicate_match_percent IS NULL ORDER BY id DESC LIMIT ?",
+    `SELECT id FROM subjects
+     WHERE avatar_url IS NOT NULL AND avatar_url != ''
+       AND is_active = 1
+       AND COALESCE(avatar_face_status, 'pending') NOT IN ('no_face', 'no_avatar')
+       AND (
+         duplicate_match_percent IS NULL
+         OR uniqueness_score IS NULL
+         OR avatar_face_status = 'pending'
+       )
+     ORDER BY id DESC LIMIT ?`,
     [maxSubjects]
   );
+
+  const detectInCooldown = aiService.isDetectFacesInCooldown();
+  const missingEmbeddingSubjects = (!detectInCooldown && maxEmbeddingSubjects > 0)
+    ? await dbAll(
+        `SELECT id FROM subjects
+         WHERE avatar_url IS NOT NULL AND avatar_url != ''
+           AND is_active = 1
+           AND COALESCE(CAST(embedding AS TEXT), '') = ''
+           AND COALESCE(avatar_face_status, 'pending') NOT IN ('no_face', 'no_avatar')
+         ORDER BY id DESC LIMIT ?`,
+        [maxEmbeddingSubjects]
+      )
+    : [];
+
+  const missingEmbeddingMedia = (!detectInCooldown && maxEmbeddingMedia > 0)
+    ? await dbAll(
+        `SELECT id FROM media
+         WHERE face_match_status IN ('matched', 'mismatch')
+           AND COALESCE(CAST(embedding AS TEXT), '') = ''
+         ORDER BY id DESC LIMIT ?`,
+        [maxEmbeddingMedia]
+      )
+    : [];
 
   let enqueuedMedia = 0;
   for (const m of pendingMedia || []) {
@@ -688,20 +819,32 @@ async function recoverPendingFaceChecks({ maxMedia = 100, maxSubjects = 25 } = {
   }
 
   let enqueuedSubjects = 0;
-  for (const s of uncheckedSubjects || []) {
+  const queuedSubjectIds = new Set();
+  for (const s of [...(uncheckedSubjects || []), ...(missingEmbeddingSubjects || [])]) {
+    if (queuedSubjectIds.has(s.id)) continue;
+    queuedSubjectIds.add(s.id);
     if (queueAvatarDuplicationCheck(s.id)) {
       enqueuedSubjects++;
     }
   }
 
-  morePendingLikely = (enqueuedMedia > 0 && pendingMedia.length >= maxMedia) ||
-                      (enqueuedSubjects > 0 && uncheckedSubjects.length >= maxSubjects);
-
-  if (enqueuedMedia > 0 || enqueuedSubjects > 0) {
-    console.log(`[AI Worker Recovery] Enqueued ${enqueuedMedia} pending media item(s) and ${enqueuedSubjects} unchecked profile(s).`);
+  let enqueuedEmbeddingMedia = 0;
+  for (const m of missingEmbeddingMedia || []) {
+    if (mediaNoFaceSessionSkip.has(m.id)) continue;
+    if (queueMediaEmbeddingRetry(m.id)) {
+      enqueuedEmbeddingMedia++;
+    }
   }
 
-  return { enqueuedMedia, enqueuedSubjects };
+  morePendingLikely = (enqueuedMedia > 0 && pendingMedia.length >= maxMedia) ||
+                      (enqueuedSubjects > 0 && (uncheckedSubjects.length >= maxSubjects || missingEmbeddingSubjects.length >= maxEmbeddingSubjects)) ||
+                      (enqueuedEmbeddingMedia > 0 && missingEmbeddingMedia.length >= maxEmbeddingMedia);
+
+  if (enqueuedMedia > 0 || enqueuedSubjects > 0 || enqueuedEmbeddingMedia > 0) {
+    console.log(`[AI Worker Recovery] Enqueued ${enqueuedMedia} pending media, ${enqueuedSubjects} subject check/embedding task(s), and ${enqueuedEmbeddingMedia} media embedding backfill task(s).`);
+  }
+
+  return { enqueuedMedia, enqueuedSubjects, enqueuedEmbeddingMedia };
 }
 
 /**
@@ -749,7 +892,7 @@ async function scanAllSubjectsForDuplicates() {
   const subjects = await dbAll(
     `SELECT id FROM subjects
      WHERE avatar_url IS NOT NULL AND avatar_url != '' AND is_active = 1
-     ORDER BY CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' OR duplicate_match_percent IS NULL THEN 0 ELSE 1 END, id DESC`
+     ORDER BY CASE WHEN COALESCE(CAST(embedding AS TEXT), '') = '' OR duplicate_match_percent IS NULL OR uniqueness_score IS NULL THEN 0 ELSE 1 END, id DESC`
   );
   let enqueued = 0;
   for (const s of subjects) {
@@ -817,7 +960,8 @@ async function getEmbeddingStats() {
         COUNT(*) AS total_active,
         SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' THEN 1 ELSE 0 END) AS with_avatar,
         SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' AND COALESCE(CAST(embedding AS TEXT), '') != '' THEN 1 ELSE 0 END) AS embedded,
-        SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' AND COALESCE(CAST(embedding AS TEXT), '') = '' THEN 1 ELSE 0 END) AS missing_embedding
+        SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' AND COALESCE(CAST(embedding AS TEXT), '') = '' AND COALESCE(avatar_face_status, 'pending') NOT IN ('no_face', 'no_avatar') THEN 1 ELSE 0 END) AS missing_embedding,
+        SUM(CASE WHEN avatar_url IS NOT NULL AND avatar_url != '' AND COALESCE(CAST(embedding AS TEXT), '') = '' AND avatar_face_status = 'no_face' THEN 1 ELSE 0 END) AS no_face
        FROM subjects
        WHERE is_active = 1`
     ),
@@ -892,7 +1036,8 @@ async function getEmbeddingStats() {
     total_active: Number(subjectRow?.total_active || 0),
     with_avatar: Number(subjectRow?.with_avatar || 0),
     embedded: Number(subjectRow?.embedded || 0),
-    missing_embedding: Number(subjectRow?.missing_embedding || 0)
+    missing_embedding: Number(subjectRow?.missing_embedding || 0),
+    no_face: Number(subjectRow?.no_face || 0)
   };
 
   return {
@@ -1003,6 +1148,7 @@ async function recalculateMissingEmbeddings({
          WHERE is_active = 1
            AND avatar_url IS NOT NULL AND avatar_url != ''
            AND COALESCE(CAST(embedding AS TEXT), '') = ''
+           ${includeNoFace ? '' : "AND COALESCE(avatar_face_status, 'pending') NOT IN ('no_face', 'no_avatar')"}
          ORDER BY id DESC`
       )
     : [];
@@ -1079,6 +1225,7 @@ async function recalculateMissingEmbeddings({
       });
     }
 
+    const succeededSubjectList = [];
     try {
       for (const s of limitedSubjects) {
         if (embeddingBackfillState.stopRequested) break;
@@ -1089,8 +1236,13 @@ async function recalculateMissingEmbeddings({
             await dbRun('UPDATE subjects SET embedding = ? WHERE id = ?', [JSON.stringify(embRes.embedding), s.id]);
             const cached = subjectCache.get(s.id);
             if (cached) cached.parsedEmbedding = embRes.embedding;
+            succeededSubjectList.push({ id: s.id, embedding: embRes.embedding });
             embeddingBackfillState.succeeded++;
           } else if (embRes && embRes.noFace) {
+            await dbRun(
+              "UPDATE subjects SET uniqueness_score = COALESCE(uniqueness_score, 100.0), duplicate_match_percent = COALESCE(duplicate_match_percent, 0), avatar_face_status = 'no_face' WHERE id = ?",
+              [s.id]
+            ).catch(() => {});
             embeddingBackfillState.noFaceCount++;
             recordBackfillError({
               targetType: 'subject',
@@ -1125,6 +1277,17 @@ async function recalculateMissingEmbeddings({
           logThrottledFaceError(`Embedding recalculation exception on profile #${s.id}: ${err.message}`, { subjectId: s.id }, 'recalculateMissingEmbeddings');
         }
         embeddingBackfillState.processed++;
+      }
+
+      // Re-compute uniqueness score and duplicate alerts using the newly extracted embeddings
+      for (const sDone of succeededSubjectList) {
+        if (embeddingBackfillState.stopRequested) break;
+        await runSubjectUniquenessCheck(sDone.id, {
+          precomputedEmbedding: sDone.embedding,
+          bypassCooldown: true,
+          detectFaceEmbeddingFn: detectFn,
+          skipPairwiseFallback: true
+        }).catch(() => {});
       }
 
       for (const m of mediaRows) {
@@ -1262,12 +1425,27 @@ async function waitForEmbeddingBackfill() {
   return getEmbeddingBackfillStatus();
 }
 
+async function waitForQueueIdle(timeoutMs = 10000) {
+  const deadline = Date.now() + Math.max(100, Number(timeoutMs) || 10000);
+  while ((isProcessing || queue.length > 0) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return { isProcessing, queueLength: queue.length };
+}
+
+function clearWorkerRetryState() {
+  retryBackoff.clear();
+  mediaNoFaceSessionSkip.clear();
+}
+
 module.exports = {
   runSubjectUniquenessCheck,
   runMediaConsistencyCheck,
+  runMediaEmbeddingBackfillItem,
   queueTwoStageUploadCheck,
   queueAvatarDuplicationCheck,
   queueMediaConsistencyCheck,
+  queueMediaEmbeddingRetry,
   recoverPendingFaceChecks,
   startBackgroundSweeper,
   stopBackgroundSweeper,
@@ -1278,5 +1456,7 @@ module.exports = {
   getEmbeddingBackfillStatus,
   recalculateMissingEmbeddings,
   stopEmbeddingRecalculation,
-  waitForEmbeddingBackfill
+  waitForEmbeddingBackfill,
+  waitForQueueIdle,
+  clearWorkerRetryState
 };

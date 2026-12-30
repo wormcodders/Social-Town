@@ -14,7 +14,7 @@ const SUBJECT_CARD_FIELDS = [
 
 const SUBJECT_SAFE_FIELDS = [
   ...SUBJECT_CARD_FIELDS,
-  'duplicate_match_percent', 'duplicate_match_subject_id', 'uniqueness_score',
+  'duplicate_match_percent', 'duplicate_match_subject_id', 'uniqueness_score', 'avatar_face_status',
   'imglink_account_id', 'imglink_folder_name', 'imglink_album_id', 'download_links'
 ];
 

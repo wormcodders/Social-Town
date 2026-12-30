@@ -925,11 +925,42 @@ function renderSubjectItem(subject) {
       </div>
 
       <div class="subject-col subject-col-actions data-actions" onclick="event.stopPropagation()">
-        ${subject.uniqueness_score !== null && subject.uniqueness_score !== undefined
-          ? `<span class="badge-uniqueness ${subject.uniqueness_score >= 70 ? 'badge-uniq-high' : subject.uniqueness_score >= 40 ? 'badge-uniq-med' : 'badge-uniq-low'}" title="Uniqueness Score: ${subject.uniqueness_score}% (${Math.round((100 - subject.uniqueness_score) * 10) / 10}% match with Profile #${subject.duplicate_match_subject_id || 'another'})">
-               ✨ ${subject.uniqueness_score}% Unique
-             </span>`
-          : ''}
+        ${(() => {
+          const hasAvatar = Boolean(subject.avatar_url);
+          const isPending = hasAvatar && (
+            subject.uniqueness_score === null ||
+            subject.uniqueness_score === undefined ||
+            subject.duplicate_match_percent === null ||
+            subject.duplicate_match_percent === undefined ||
+            subject.avatar_face_status === 'pending'
+          );
+          if (isPending) {
+            return `<span class="badge-uniqueness badge-uniq-pending" title="Avatar face check queued or awaiting automatic retry">
+                      ⏳ Checking...
+                    </span>`;
+          }
+          if (subject.avatar_face_status === 'no_face') {
+            return `<span class="badge-uniqueness badge-uniq-pending" title="No detectable face found in avatar (defaulted to 100%)">
+                      👤 No Face
+                    </span>`;
+          }
+          if (subject.uniqueness_score !== null && subject.uniqueness_score !== undefined) {
+            const isFallback = subject.avatar_face_status === 'fallback_checked' ||
+              (hasAvatar && subject.has_embedding === 0 && subject.avatar_face_status !== 'no_face' && subject.avatar_face_status !== 'no_avatar');
+            const badgeCls = subject.uniqueness_score >= 70 ? 'badge-uniq-high' : subject.uniqueness_score >= 40 ? 'badge-uniq-med' : 'badge-uniq-low';
+            const matchText = Math.round((100 - subject.uniqueness_score) * 10) / 10;
+            const titleText = isFallback
+              ? `Pairwise fallback check (${subject.uniqueness_score}% unique, ${matchText}% match); missing 512-d face embedding will retry automatically`
+              : `Uniqueness Score: ${subject.uniqueness_score}% (${matchText}% match with Profile #${subject.duplicate_match_subject_id || 'another'})`;
+            const labelText = isFallback
+              ? `✨ ~${subject.uniqueness_score}% (No Emb)`
+              : `✨ ${subject.uniqueness_score}% Unique`;
+            return `<span class="badge-uniqueness ${badgeCls}" title="${titleText}">
+                      ${labelText}
+                    </span>`;
+          }
+          return '';
+        })()}
         ${subject.duplicate_match_percent && subject.duplicate_match_percent >= 70
           ? `<span class="badge-duplicate-warning" title="Avatar has ${subject.duplicate_match_percent}% match with Profile #${subject.duplicate_match_subject_id || ''}">
                ⚠️ ${subject.duplicate_match_percent}%
@@ -4095,7 +4126,9 @@ async function loadAISettings() {
     renderImgLinkAccountsList();
     refreshImgLinkPoolStatus();
 
-    if ($('#database-provider')) $('#database-provider').value = s.database_provider || 'sqlite';
+    const rawDbProv = String(s.database_provider || 'local').toLowerCase();
+    const uiDbProv = (rawDbProv === 'local' || rawDbProv === 'sqlite') ? 'local' : 'cloud';
+    if ($('#database-provider')) $('#database-provider').value = uiDbProv;
     if ($('#supabase-connection-string')) $('#supabase-connection-string').value = s.supabase_connection_string || '';
   } catch (err) {
     showToast('Failed to load AI settings: ' + err.message, 'error');
@@ -4138,7 +4171,7 @@ async function saveAISettings() {
     imglink_api_key: primaryAccount ? primaryAccount.api_key : '',
     imglink_api_keys: validAccounts,
     catbox_userhash: $('#catbox-userhash')?.value?.trim() || '',
-    database_provider: $('#database-provider')?.value || 'sqlite',
+    database_provider: $('#database-provider')?.value || 'local',
     supabase_connection_string: $('#supabase-connection-string')?.value?.trim() || ''
   };
 
@@ -4652,9 +4685,9 @@ async function syncSupabaseSchema() {
     if (indicator) {
       if (res.success) {
         indicator.className = 'test-result-indicator success';
-        indicator.textContent = '✓ ' + (res.message || 'Supabase schema synchronized!');
-        if ($('#database-provider')) $('#database-provider').value = 'supabase';
-        showToast(res.message || 'Supabase schema synced successfully!', 'success');
+        indicator.textContent = '✓ ' + (res.message || 'Cloud PostgreSQL schema synchronized!');
+        if ($('#database-provider')) $('#database-provider').value = 'cloud';
+        showToast(res.message || 'Cloud PostgreSQL schema synced successfully!', 'success');
       } else {
         indicator.className = 'test-result-indicator error';
         indicator.textContent = '✗ ' + (res.error || 'Migration failed');
@@ -4883,12 +4916,13 @@ function renderEmbeddingStats(data) {
       `Videos w/ Face: ${(videos.missing_with_face || 0).toLocaleString()} • Pending: ${(media.missing_pending || 0).toLocaleString()}`;
   }
 
-  const noFaceTotal = Number(media.no_face || 0) + Number(media.frame_extract_failed || 0) + Number(media.no_avatar || 0);
+  const noFaceTotal = Number(subjects.no_face || 0) + Number(media.no_face || 0) + Number(media.frame_extract_failed || 0) + Number(media.no_avatar || 0);
   const noFaceEl = document.getElementById('emb-stat-no-face');
   const noFaceSubEl = document.getElementById('emb-stat-no-face-sub');
   if (noFaceEl) noFaceEl.textContent = noFaceTotal.toLocaleString();
   if (noFaceSubEl) {
     noFaceSubEl.textContent =
+      `Profiles No-Face: ${(subjects.no_face || 0).toLocaleString()} • ` +
       `Images No-Face: ${(images.no_face || 0).toLocaleString()} • ` +
       `Videos No-Face: ${(videos.no_face || 0).toLocaleString()} • ` +
       `Video Frame Fail: ${(videos.frame_extract_failed || 0).toLocaleString()} • ` +

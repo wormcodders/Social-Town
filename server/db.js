@@ -53,10 +53,11 @@ const sqliteExec = (sql) => new Promise((resolve, reject) => {
 });
 
 // -------------------------------------------------------------
-// Active Engine State & Supabase Pool
+// Active Engine State & Cloud PostgreSQL Pool
 // -------------------------------------------------------------
-let activeEngine = 'sqlite'; // 'sqlite' or 'supabase'
+let activeEngine = 'sqlite'; // 'sqlite' or 'supabase' (Cloud PostgreSQL: Supabase / Aiven)
 let pgPool = null;
+let pgVectorSupported = false;
 let bootInitResolve;
 const bootInitPromise = new Promise((resolve) => {
   bootInitResolve = resolve;
@@ -64,6 +65,43 @@ const bootInitPromise = new Promise((resolve) => {
 
 function getActiveEngine() {
   return activeEngine;
+}
+
+function hasPgVectorSupport() {
+  return activeEngine === 'supabase' && pgVectorSupported;
+}
+
+/**
+ * Normalize PostgreSQL pool config for Supabase / Aiven / local PostgreSQL.
+ * Strips conflicting `?sslmode=...` query params on remote URIs so TLS connects
+ * without SELF_SIGNED_CERT_IN_CHAIN errors under pg@8.x.
+ */
+function buildPgPoolConfig(connectionString, overrides = {}) {
+  const clean = String(connectionString || '').trim();
+  const isLocal = /localhost|127\.0\.0\.1/i.test(clean);
+  let normalizedUri = clean;
+
+  if (!isLocal && clean) {
+    try {
+      const parsed = new URL(clean);
+      parsed.searchParams.delete('sslmode');
+      parsed.searchParams.delete('sslrootcert');
+      parsed.searchParams.delete('sslcert');
+      parsed.searchParams.delete('sslkey');
+      normalizedUri = parsed.toString();
+    } catch (_) {
+      normalizedUri = clean
+        .replace(/([?&])(sslmode|sslrootcert|sslcert|sslkey)=[^&]*/gi, '$1')
+        .replace(/[?&]+$/, '')
+        .replace(/\?&/, '?');
+    }
+  }
+
+  return {
+    connectionString: normalizedUri,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+    ...overrides
+  };
 }
 
 /**
@@ -217,8 +255,6 @@ async function runSupabaseMigrations(pool) {
 
     if (!hasDatetimePolyfills) {
       await runQ(`
-        CREATE EXTENSION IF NOT EXISTS vector;
-
         -- SQLite datetime() compatibility polyfills for PostgreSQL
         CREATE OR REPLACE FUNCTION datetime(timestr TEXT, modifier TEXT DEFAULT NULL)
         RETURNS TIMESTAMP WITH TIME ZONE AS $$
@@ -324,7 +360,8 @@ async function runSupabaseMigrations(pool) {
       status VARCHAR(50) DEFAULT 'active',
       duplicate_match_percent REAL DEFAULT NULL,
       duplicate_match_subject_id INTEGER DEFAULT NULL,
-      uniqueness_score REAL DEFAULT 100.0,
+      uniqueness_score REAL DEFAULT NULL,
+      avatar_face_status VARCHAR(50) DEFAULT 'pending',
       view_count INTEGER DEFAULT 0,
       user_id INTEGER DEFAULT NULL,
       imglink_account_id VARCHAR(100) DEFAULT '',
@@ -571,16 +608,25 @@ async function runSupabaseMigrations(pool) {
 
     await runQ(ddl);
 
-    // Attempt to add embedding column with vector type if vector extension is active
+    // Attempt to enable pgvector extension & add vector(512) columns; fall back to TEXT if unsupported
+    let detectedVector = false;
     try {
+      await runQ('CREATE EXTENSION IF NOT EXISTS vector;');
       await runQ(`
         ALTER TABLE subjects ADD COLUMN IF NOT EXISTS embedding vector(512);
         ALTER TABLE media ADD COLUMN IF NOT EXISTS embedding vector(512);
         CREATE INDEX IF NOT EXISTS idx_subjects_embedding ON subjects USING hnsw (embedding vector_cosine_ops);
         CREATE INDEX IF NOT EXISTS idx_media_embedding ON media USING hnsw (embedding vector_cosine_ops);
       `);
+      detectedVector = true;
     } catch (vecErr) {
-      console.warn('[Supabase Vector Extension Warning]:', vecErr.message);
+      console.warn('[Cloud DB Vector Extension Warning]:', vecErr.message);
+      try {
+        await runQ(`
+          ALTER TABLE subjects ADD COLUMN IF NOT EXISTS embedding TEXT DEFAULT '';
+          ALTER TABLE media ADD COLUMN IF NOT EXISTS embedding TEXT DEFAULT '';
+        `);
+      } catch (_) {}
     }
 
     // Batched safe column additions (1 query per table instead of ~40 round-trips)
@@ -588,7 +634,8 @@ async function runSupabaseMigrations(pool) {
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
       `ALTER TABLE subjects
         ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active',
-        ADD COLUMN IF NOT EXISTS uniqueness_score REAL DEFAULT 100.0,
+        ADD COLUMN IF NOT EXISTS uniqueness_score REAL DEFAULT NULL,
+        ADD COLUMN IF NOT EXISTS avatar_face_status VARCHAR(50) DEFAULT 'pending',
         ADD COLUMN IF NOT EXISTS view_count INTEGER DEFAULT 0,
         ADD COLUMN IF NOT EXISTS imglink_account_id VARCHAR(100) DEFAULT '',
         ADD COLUMN IF NOT EXISTS imglink_folder_name TEXT DEFAULT '',
@@ -643,11 +690,11 @@ async function runSupabaseMigrations(pool) {
       await runQ("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
     } catch (_) {}
 
-    // Sync environment settings to Supabase ai_settings if empty
+    // Sync environment settings to PostgreSQL ai_settings if empty
     try {
       await runQ(
         `UPDATE ai_settings SET
-          database_provider = 'supabase',
+          database_provider = 'cloud',
           supabase_connection_string = CASE WHEN supabase_connection_string = '' OR supabase_connection_string IS NULL THEN $1 ELSE supabase_connection_string END,
           imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN $2 ELSE imglink_api_key END,
           catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN $3 ELSE catbox_userhash END,
@@ -656,7 +703,7 @@ async function runSupabaseMigrations(pool) {
           storage_provider = CASE WHEN storage_provider = '' OR storage_provider IS NULL THEN 'cloud' ELSE storage_provider END
         WHERE id = 1`,
         [
-          config.SUPABASE_DATABASE_URL || config.DATABASE_URL || '',
+          config.DATABASE_URL || '',
           config.IMGLINK_API_KEY || '',
           config.CATBOX_USERHASH || '',
           config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
@@ -664,7 +711,7 @@ async function runSupabaseMigrations(pool) {
         ]
       );
     } catch (syncErr) {
-      console.warn('[Supabase ai_settings sync notice]:', syncErr.message);
+      console.warn('[Cloud DB ai_settings sync notice]:', syncErr.message);
     }
 
     // Backfill imglink_api_keys & pin legacy subjects to primary ImgLink account
@@ -738,7 +785,8 @@ async function runSupabaseMigrations(pool) {
       console.warn('[Supabase Migrations] Admin sync warning:', adminErr.message);
     }
 
-    console.log('[Supabase Migrations] Schema synced successfully');
+    console.log('[Cloud DB Migrations] Schema synced successfully');
+    return detectedVector;
   } finally {
     try { await runQ('SELECT pg_advisory_unlock(8812345)'); } catch (_) {}
     if (client && typeof client.release === 'function') {
@@ -748,33 +796,33 @@ async function runSupabaseMigrations(pool) {
 }
 
 /**
- * Initialize or switch to Supabase PostgreSQL connection
+ * Initialize or switch to Cloud PostgreSQL (Supabase / Aiven) connection
  */
 async function initSupabase(connectionString) {
   if (!connectionString || !connectionString.trim()) {
-    throw new Error('Supabase connection string is empty');
+    throw new Error('Cloud PostgreSQL connection string is empty');
   }
 
-  const pool = new Pool({
-    connectionString: connectionString.trim(),
-    ssl: { rejectUnauthorized: false },
-    max: 10,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 10000,
-    keepAlive: true
-  });
+  const pool = new Pool(
+    buildPgPoolConfig(connectionString, {
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+      keepAlive: true
+    })
+  );
 
   // Prevent unhandled idle socket errors from crashing Node process
   pool.on('error', (err) => {
-    console.warn('[Supabase Pool Idle Client Notice]:', err.message);
+    console.warn('[Cloud DB Pool Idle Client Notice]:', err.message);
   });
 
   // Test connection
   const res = await pool.query('SELECT version()');
-  console.log('[Supabase Connection Established]:', res.rows[0]?.version);
+  console.log('[Cloud DB Connection Established]:', res.rows[0]?.version);
 
-  // Run schema migrations on Supabase
-  await runSupabaseMigrations(pool);
+  // Run schema migrations on PostgreSQL
+  const vectorOk = await runSupabaseMigrations(pool);
 
   // Close previous pool if active
   if (pgPool) {
@@ -782,23 +830,24 @@ async function initSupabase(connectionString) {
   }
 
   pgPool = pool;
+  pgVectorSupported = Boolean(vectorOk);
   activeEngine = 'supabase';
-  return { success: true, version: res.rows[0]?.version };
+  return { success: true, version: res.rows[0]?.version, vectorSupported: pgVectorSupported };
 }
 
 /**
- * Test Supabase connection without activating it
+ * Test Cloud PostgreSQL connection without activating it
  */
 async function testSupabase(connectionString) {
   if (!connectionString || !connectionString.trim()) {
     return { success: false, error: 'Connection string is required' };
   }
 
-  const pool = new Pool({
-    connectionString: connectionString.trim(),
-    ssl: { rejectUnauthorized: false },
-    connectionTimeoutMillis: 8000
-  });
+  const pool = new Pool(
+    buildPgPoolConfig(connectionString, {
+      connectionTimeoutMillis: 8000
+    })
+  );
 
   try {
     const start = Date.now();
@@ -824,13 +873,13 @@ async function testSupabase(connectionString) {
       fullVersion: res.rows[0]?.version,
       vectorAvailable,
       tableCount,
-      message: `Connected to Supabase PostgreSQL in ${latency}ms! (pgvector: ${vectorAvailable ? 'Available' : 'Not installed'}, Tables: ${tableCount})`
+      message: `Connected to Cloud PostgreSQL in ${latency}ms! (pgvector: ${vectorAvailable ? 'Available' : 'Not installed'}, Tables: ${tableCount})`
     };
   } catch (err) {
     try { await pool.end(); } catch (e) {}
     return {
       success: false,
-      error: `Failed to connect to Supabase: ${err.message}`
+      error: `Failed to connect to Cloud PostgreSQL: ${err.message}`
     };
   }
 }
@@ -883,7 +932,8 @@ async function runMigrations() {
     "  status TEXT DEFAULT 'active',",
     "  duplicate_match_percent REAL DEFAULT NULL,",
     "  duplicate_match_subject_id INTEGER DEFAULT NULL,",
-    "  uniqueness_score REAL DEFAULT 100.0,",
+    "  uniqueness_score REAL DEFAULT NULL,",
+    "  avatar_face_status TEXT DEFAULT 'pending',",
     "  view_count INTEGER DEFAULT 0,",
     "  user_id INTEGER DEFAULT NULL,",
     "  embedding TEXT DEFAULT '',",
@@ -1110,19 +1160,22 @@ async function runMigrations() {
   ].join('\n');
 
   try {
-    const envConn = config.SUPABASE_DATABASE_URL || config.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL;
-    const preferSupabaseFirst = (
+    const envConn = (config.DATABASE_URL || process.env.DATABASE_URL || '').trim();
+    const isLocalDb = config.isLocalDatabaseProvider
+      ? config.isLocalDatabaseProvider(config.DATABASE_PROVIDER)
+      : (config.DATABASE_PROVIDER === 'local' || config.DATABASE_PROVIDER === 'sqlite');
+    const preferCloudFirst = (
       process.env.NODE_ENV !== 'test' &&
-      config.DATABASE_PROVIDER !== 'sqlite' &&
-      Boolean(envConn && envConn.trim().length > 0)
+      !isLocalDb &&
+      Boolean(envConn)
     );
 
-    if (preferSupabaseFirst) {
+    if (preferCloudFirst) {
       try {
         await initSupabase(envConn);
         return;
       } catch (err) {
-        console.warn('[Supabase Boot Auto-connect Notice]:', err.message, '- Falling back to SQLite.');
+        console.warn('[Cloud DB Boot Auto-connect Notice]:', err.message, '- Falling back to SQLite.');
       }
     }
 
@@ -1147,7 +1200,8 @@ async function runMigrations() {
       ['duplicate_match_subject_id', 'INTEGER DEFAULT NULL'],
       ['user_id', 'INTEGER DEFAULT NULL'],
       ['embedding', "TEXT DEFAULT ''"],
-      ['uniqueness_score', 'REAL DEFAULT 100.0'],
+      ['uniqueness_score', 'REAL DEFAULT NULL'],
+      ['avatar_face_status', "TEXT DEFAULT 'pending'"],
       ['view_count', 'INTEGER DEFAULT 0'],
       ['imglink_account_id', "TEXT DEFAULT ''"],
       ['imglink_folder_name', "TEXT DEFAULT ''"],
@@ -1331,20 +1385,23 @@ async function runMigrations() {
 
     console.log('Database migrations complete');
 
-    // Check environment variable or settings for Supabase auto-connection on boot
-    if (!preferSupabaseFirst && envConn && envConn.trim().length > 0) {
+    // Check environment variable or settings for Cloud PostgreSQL auto-connection on boot
+    if (!preferCloudFirst && !isLocalDb && envConn) {
       try {
         await initSupabase(envConn);
       } catch (err) {
-        console.warn('[Supabase Boot Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
+        console.warn('[Cloud DB Boot Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
       }
-    } else if (!envConn || !envConn.trim()) {
+    } else if (!envConn) {
       const storedCfg = await sqliteGet('SELECT supabase_connection_string, database_provider FROM ai_settings WHERE id = 1');
-      if (storedCfg && storedCfg.database_provider === 'supabase' && storedCfg.supabase_connection_string) {
+      const storedIsCloud = config.isCloudDatabaseProvider
+        ? config.isCloudDatabaseProvider(storedCfg?.database_provider)
+        : ['cloud', 'supabase', 'aiven', 'postgres', 'postgresql'].includes(String(storedCfg?.database_provider || '').toLowerCase());
+      if (storedCfg && storedIsCloud && storedCfg.supabase_connection_string) {
         try {
           await initSupabase(storedCfg.supabase_connection_string);
         } catch (err) {
-          console.warn('[Supabase Stored Config Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
+          console.warn('[Cloud DB Stored Config Auto-connect Notice]:', err.message, '- Continuing with SQLite.');
         }
       }
     }
@@ -1413,10 +1470,14 @@ module.exports = {
   dbRun,
   dbAll,
   dbGet,
+  buildPgPoolConfig,
   initSupabase,
+  initPostgres: initSupabase,
   testSupabase,
+  testPostgres: testSupabase,
   runSupabaseMigrations,
   getActiveEngine,
+  hasPgVectorSupport,
   waitForBoot,
   withPgClient,
   logSystemError

@@ -437,6 +437,11 @@
       border: 1px solid rgba(239, 68, 68, 0.3);
       color: #dc2626;
     }
+    .uniqueness-pending {
+      background: rgba(148, 163, 184, 0.15);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: #64748b;
+    }
     .uniqueness-details {
       color: var(--text-secondary, #6b7280);
       font-size: 0.8125rem;
@@ -2136,25 +2141,49 @@
           }
         }
 
-        // Show Uniqueness Score badge
-        if (subject.uniqueness_score !== null && subject.uniqueness_score !== undefined) {
-          const uCont = document.getElementById('uniqueness-score-container');
-          const uBadge = document.getElementById('uniqueness-score-badge');
-          const uText = document.getElementById('uniqueness-score-text');
-          const uDetails = document.getElementById('uniqueness-score-details');
-          if (uCont && uBadge && uText) {
+        // Show Uniqueness Score / Pending badge
+        const uCont = document.getElementById('uniqueness-score-container');
+        const uBadge = document.getElementById('uniqueness-score-badge');
+        const uText = document.getElementById('uniqueness-score-text');
+        const uDetails = document.getElementById('uniqueness-score-details');
+        if (uCont && uBadge && uText) {
+          const hasAvatar = Boolean(subject.avatar_url);
+          const isPending = hasAvatar && (
+            subject.uniqueness_score === null ||
+            subject.uniqueness_score === undefined ||
+            subject.duplicate_match_percent === null ||
+            subject.duplicate_match_percent === undefined ||
+            subject.avatar_face_status === 'pending'
+          );
+          if (isPending) {
+            uCont.style.display = 'flex';
+            uBadge.className = 'uniqueness-badge uniqueness-pending';
+            uText.textContent = 'Face Check Pending...';
+            if (uDetails) uDetails.textContent = 'Avatar embedding & uniqueness check queued; automatic retry is active if Face API was busy.';
+          } else if (subject.avatar_face_status === 'no_face') {
+            uCont.style.display = 'flex';
+            uBadge.className = 'uniqueness-badge uniqueness-pending';
+            uText.textContent = 'No Face Detected (100%)';
+            if (uDetails) uDetails.textContent = 'No detectable face found in this avatar image.';
+          } else if (subject.uniqueness_score !== null && subject.uniqueness_score !== undefined) {
             uCont.style.display = 'flex';
             const score = subject.uniqueness_score;
-            uText.textContent = `Profile Uniqueness: ${score}%`;
+            const isFallback = subject.avatar_face_status === 'fallback_checked' ||
+              (hasAvatar && subject.has_embedding === 0 && subject.avatar_face_status !== 'no_face' && subject.avatar_face_status !== 'no_avatar');
+            uText.textContent = isFallback ? `Profile Uniqueness: ~${score}% (Fallback)` : `Profile Uniqueness: ${score}%`;
             if (score >= 70) {
               uBadge.className = 'uniqueness-badge uniqueness-high';
-              uDetails.textContent = `Distinct face profile (${score}% unique across active avatars)`;
+              if (uDetails) {
+                uDetails.textContent = isFallback
+                  ? `Pairwise check (${score}% unique); 512-d face embedding will retry automatically.`
+                  : `Distinct face profile (${score}% unique across active avatars)`;
+              }
             } else if (score >= 40) {
               uBadge.className = 'uniqueness-badge uniqueness-med';
-              uDetails.textContent = `Moderate similarity (${Math.round((100 - score) * 10) / 10}% match with Profile #${subject.duplicate_match_subject_id || 'another'})`;
+              if (uDetails) uDetails.textContent = `Moderate similarity (${Math.round((100 - score) * 10) / 10}% match with Profile #${subject.duplicate_match_subject_id || 'another'})`;
             } else {
               uBadge.className = 'uniqueness-badge uniqueness-low';
-              uDetails.textContent = `High similarity (${Math.round((100 - score) * 10) / 10}% match with Profile #${subject.duplicate_match_subject_id || 'another'})`;
+              if (uDetails) uDetails.textContent = `High similarity (${Math.round((100 - score) * 10) / 10}% match with Profile #${subject.duplicate_match_subject_id || 'another'})`;
             }
           }
         }

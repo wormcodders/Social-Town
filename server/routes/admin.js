@@ -189,11 +189,28 @@ router.post('/subjects', adminAuth, asyncHandler(async (req, res) => {
   const pinnedAccountId = assignedAccount?.id || preferredAccountId || '';
   const activeFlag = (is_active === false || is_active === 0 || is_active === '0') ? 0 : 1;
   const cleanDownloadLinks = sanitizeDownloadLinks(download_links);
+  const cleanAvatarUrl = avatar_url ? String(avatar_url).trim() : null;
+  const hasAvatar = Boolean(cleanAvatarUrl);
 
   const result = await dbRun(
-    `INSERT INTO subjects (name, slug, bio, avatar_url, country, age, is_featured, is_active, imglink_account_id, imglink_folder_name, download_links, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-    [name, finalSlug, bio || null, avatar_url || null, country || '', age || null, is_featured ? 1 : 0, activeFlag, pinnedAccountId, name, JSON.stringify(cleanDownloadLinks)]
+    `INSERT INTO subjects (name, slug, bio, avatar_url, country, age, is_featured, is_active, imglink_account_id, imglink_folder_name, download_links, uniqueness_score, duplicate_match_percent, avatar_face_status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+    [
+      name,
+      finalSlug,
+      bio || null,
+      cleanAvatarUrl,
+      country || '',
+      age || null,
+      is_featured ? 1 : 0,
+      activeFlag,
+      pinnedAccountId,
+      name,
+      JSON.stringify(cleanDownloadLinks),
+      hasAvatar ? null : 100.0,
+      hasAvatar ? null : 0,
+      hasAvatar ? 'pending' : 'no_avatar'
+    ]
   );
 
   const subject = await dbGet(`SELECT ${getSubjectSafeColumns('')} FROM subjects WHERE id = ?`, [result.lastID]);
@@ -239,6 +256,7 @@ router.get('/subjects', adminAuth, asyncHandler(async (req, res) => {
 
   let query = `
     SELECT ${getSubjectSafeColumns('s')},
+      CASE WHEN COALESCE(CAST(s.embedding AS TEXT), '') != '' THEN 1 ELSE 0 END as has_embedding,
       u.username as creator_username,
       u.avatar_url as creator_avatar_url,
       COALESCE(mc.media_count, 0) as media_count
@@ -339,6 +357,7 @@ router.get('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
 
   const subject = await dbGet(`
     SELECT ${getSubjectSafeColumns('s')},
+      CASE WHEN COALESCE(CAST(s.embedding AS TEXT), '') != '' THEN 1 ELSE 0 END as has_embedding,
       u.username as creator_username,
       u.avatar_url as creator_avatar_url,
       (SELECT COUNT(*) FROM media WHERE subject_id = s.id) as media_count
@@ -392,18 +411,38 @@ router.patch('/subjects/:id', adminAuth, asyncHandler(async (req, res) => {
   }
   if (avatar_url !== undefined) {
     // If avatar is being removed or replaced, delete the old avatar from cloud/disk using its owning account
-    if (existing.avatar_url && existing.avatar_url !== avatar_url) {
-      await cloudStorage.deleteAvatar(existing.avatar_url, {
-        accountId: existing.imglink_account_id || null,
-        subjectId: existing.id
-      }).catch(err => {
-        console.warn(`[Subject PATCH] Error deleting old avatar ${existing.avatar_url}:`, err.message);
-      });
-      // Invalidate cached face embedding so uniqueness check recomputes for the new avatar
-      updates.push('embedding = NULL', 'duplicate_match_percent = NULL', 'duplicate_match_subject_id = NULL');
+    const nextAvatarUrl = avatar_url ? String(avatar_url).trim() : null;
+    const prevAvatarUrl = existing.avatar_url ? String(existing.avatar_url).trim() : null;
+    if (prevAvatarUrl !== nextAvatarUrl) {
+      if (prevAvatarUrl) {
+        await cloudStorage.deleteAvatar(prevAvatarUrl, {
+          accountId: existing.imglink_account_id || null,
+          subjectId: existing.id
+        }).catch(err => {
+          console.warn(`[Subject PATCH] Error deleting old avatar ${prevAvatarUrl}:`, err.message);
+        });
+      }
+      if (nextAvatarUrl) {
+        // Invalidate cached face embedding so uniqueness check recomputes for the new avatar
+        updates.push(
+          'embedding = NULL',
+          'duplicate_match_percent = NULL',
+          'duplicate_match_subject_id = NULL',
+          'uniqueness_score = NULL',
+          "avatar_face_status = 'pending'"
+        );
+      } else {
+        updates.push(
+          'embedding = NULL',
+          'duplicate_match_percent = 0',
+          'duplicate_match_subject_id = NULL',
+          'uniqueness_score = 100.0',
+          "avatar_face_status = 'no_avatar'"
+        );
+      }
     }
     updates.push('avatar_url = ?');
-    values.push(avatar_url || null);
+    values.push(nextAvatarUrl);
   }
   if (country !== undefined) {
     updates.push('country = ?');
@@ -1087,6 +1126,8 @@ router.post('/subjects/:id/avatar', adminAuth, asyncHandler(async (req, res) => 
          embedding = NULL,
          duplicate_match_percent = NULL,
          duplicate_match_subject_id = NULL,
+         uniqueness_score = NULL,
+         avatar_face_status = 'pending',
          updated_at = CURRENT_TIMESTAMP
      WHERE id = ?`,
     [avatarUrl, resolvedAccountId, lockedFolder, activateFlag ? 1 : 0, id]
@@ -1117,7 +1158,7 @@ router.delete('/subjects/:id/avatar', adminAuth, asyncHandler(async (req, res) =
     });
   }
   await dbRun(
-    'UPDATE subjects SET avatar_url = NULL, embedding = NULL, duplicate_match_percent = 0, duplicate_match_subject_id = NULL, uniqueness_score = 100.0, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+    "UPDATE subjects SET avatar_url = NULL, embedding = NULL, duplicate_match_percent = 0, duplicate_match_subject_id = NULL, uniqueness_score = 100.0, avatar_face_status = 'no_avatar', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     [id]
   );
   res.json({ success: true, message: 'Avatar deleted successfully' });
@@ -2921,13 +2962,19 @@ router.post('/ai/alerts/:id/dismiss', adminAuth, asyncHandler(async (req, res) =
 router.get('/ai/worker-status', adminAuth, asyncHandler(async (req, res) => {
   const pendingRow = await dbGet("SELECT COUNT(*) as cnt FROM media WHERE face_match_status = 'pending'");
   const uncheckedSubjectsRow = await dbGet(
-    "SELECT COUNT(*) as cnt FROM subjects WHERE avatar_url IS NOT NULL AND avatar_url != '' AND is_active = 1 AND COALESCE(CAST(embedding AS TEXT), '') = '' AND duplicate_match_percent IS NULL"
+    "SELECT COUNT(*) as cnt FROM subjects WHERE avatar_url IS NOT NULL AND avatar_url != '' AND is_active = 1 AND COALESCE(CAST(embedding AS TEXT), '') = '' AND COALESCE(avatar_face_status, 'pending') NOT IN ('no_face', 'no_avatar')"
   );
+  const missingMediaEmbRow = await dbGet(
+    "SELECT COUNT(*) as cnt FROM media WHERE face_match_status IN ('matched', 'mismatch') AND COALESCE(CAST(embedding AS TEXT), '') = ''"
+  );
+  const uncheckedSubjectsCount = Number(uncheckedSubjectsRow?.cnt || 0);
   res.json({
     success: true,
     worker: aiWorker.getWorkerStatus(),
     pending_media: Number(pendingRow?.cnt || 0),
-    unchecked_subjects: Number(uncheckedSubjectsRow?.cnt || 0)
+    unchecked_subjects: uncheckedSubjectsCount,
+    missing_embedding_subjects: uncheckedSubjectsCount,
+    missing_embedding_media: Number(missingMediaEmbRow?.cnt || 0)
   });
 }));
 
@@ -3083,11 +3130,11 @@ router.post('/ai/sync-supabase', adminAuth, asyncHandler(async (req, res) => {
     const result = await initSupabase(connStr.trim());
     await aiService.updateAISettings({
       supabase_connection_string: connStr.trim(),
-      database_provider: 'supabase'
+      database_provider: 'cloud'
     });
     res.json({
       success: true,
-      message: 'Supabase schema successfully synchronized and active as primary database!',
+      message: 'Cloud PostgreSQL schema successfully synchronized and active as primary database!',
       version: result.version
     });
   } catch (err) {

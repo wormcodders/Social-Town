@@ -1350,8 +1350,8 @@
                   </svg>
                 </div>
                 <div>
-                  <h3>Database Configuration (Supabase PostgreSQL)</h3>
-                  <p class="ai-card-desc">Persistent cloud database with pgvector extension to prevent data wipeout on Render restarts.</p>
+                  <h3>Database Configuration (Cloud PostgreSQL)</h3>
+                  <p class="ai-card-desc">Persistent cloud database (Supabase / Aiven PostgreSQL via DATABASE_URL) to prevent data wipeout on Render restarts.</p>
                 </div>
               </div>
 
@@ -1359,19 +1359,19 @@
                 <div class="form-group">
                   <label class="form-label" for="database-provider">Database Engine</label>
                   <select id="database-provider" class="form-select">
-                    <option value="sqlite">Local SQLite (database.sqlite - Ephemeral on Render)</option>
-                    <option value="supabase">Supabase PostgreSQL (Persistent Cloud DB + pgvector)</option>
+                    <option value="local">Local SQLite (app.db - Ephemeral on Render)</option>
+                    <option value="cloud">Cloud PostgreSQL (Supabase / Aiven via DATABASE_URL)</option>
                   </select>
-                  <span class="form-hint">Supabase keeps all data, profiles, and media intact across restarts and sleeps.</span>
+                  <span class="form-hint">Cloud mode keeps all data, profiles, and media intact across restarts and sleeps.</span>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label" for="supabase-connection-string">Supabase Connection URI (Pooler or Direct) *</label>
+                  <label class="form-label" for="supabase-connection-string">Cloud PostgreSQL Connection URI *</label>
                   <div class="input-with-toggle">
-                    <input type="password" id="supabase-connection-string" class="form-input" placeholder="postgresql://postgres.[ref]:[password]@aws-0-[region].pooler.supabase.com:6543/postgres?sslmode=require">
+                    <input type="password" id="supabase-connection-string" class="form-input" placeholder="postgresql://user:password@host:port/database?sslmode=require">
                     <button type="button" class="btn btn-ghost btn-sm" onclick="togglePasswordVisibility('supabase-connection-string')">Show</button>
                   </div>
-                  <span class="form-hint">Obtain from Supabase Dashboard &rarr; Project Settings &rarr; Database &rarr; Connection String (URI).</span>
+                  <span class="form-hint">Paste your Supabase or Aiven.io PostgreSQL Connection String (URI).</span>
                 </div>
 
                 <div class="ai-card-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
@@ -1379,7 +1379,7 @@
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                       <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
                     </svg>
-                    Test Supabase
+                    Test Connection
                   </button>
                   <button type="button" class="btn btn-primary" id="btn-sync-supabase" onclick="syncSupabaseSchema()">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

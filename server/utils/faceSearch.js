@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const Busboy = require('busboy');
-const { dbAll, getActiveEngine, withPgClient } = require('../db');
+const { dbAll, getActiveEngine, hasPgVectorSupport, withPgClient } = require('../db');
 const aiService = require('./aiService');
 const { fetchHydratedSubjectCardsByIds } = require('./queryHelpers');
 const { resolveClientIp } = require('./trafficAnalytics');
@@ -438,8 +438,7 @@ async function searchProfilesSqlite(queryEmbedding, { deepSearch = false, countr
     `SELECT s.id AS subject_id, s.embedding
      FROM subjects s
      WHERE s.is_active = 1
-       AND s.embedding IS NOT NULL
-       AND s.embedding != ''${extraWhere}`,
+       AND COALESCE(CAST(s.embedding AS TEXT), '') != ''${extraWhere}`,
     params
   );
 
@@ -465,8 +464,7 @@ async function searchProfilesSqlite(queryEmbedding, { deepSearch = false, countr
        FROM media m
        JOIN subjects s ON s.id = m.subject_id
        WHERE s.is_active = 1
-         AND m.embedding IS NOT NULL
-         AND m.embedding != ''${extraWhere}`,
+         AND COALESCE(CAST(m.embedding AS TEXT), '') != ''${extraWhere}`,
       params
     );
     for (const row of mediaRows || []) {
@@ -490,7 +488,7 @@ async function searchProfilesByEmbedding(queryEmbedding, options = {}) {
   }
 
   let rawMatches;
-  if (getActiveEngine() === 'supabase') {
+  if (getActiveEngine() === 'supabase' && hasPgVectorSupport()) {
     const vectorLiteral = `[${normalizedVec.join(',')}]`;
     rawMatches = await searchProfilesPg(vectorLiteral, options);
   } else {

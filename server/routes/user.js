@@ -1420,10 +1420,26 @@ router.post('/subjects', userAuth, asyncHandler(async (req, res) => {
   const assignedAccount = await cloudStorage.selectImgLinkAccountForNewProfile(avatarAccountId || null);
   const pinnedAccountId = assignedAccount?.id || avatarAccountId || '';
 
+  const cleanAvatarUrl = avatar_url ? String(avatar_url).trim() : '';
+  const hasAvatar = Boolean(cleanAvatarUrl);
+
   const result = await dbRun(
-    `INSERT INTO subjects (slug, name, bio, avatar_url, country, age, user_id, is_active, imglink_account_id, imglink_folder_name, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, datetime('now'), datetime('now'))`,
-    [slug, name, bio || '', avatar_url || '', country || '', age || null, req.user.id, pinnedAccountId, name]
+    `INSERT INTO subjects (slug, name, bio, avatar_url, country, age, user_id, is_active, imglink_account_id, imglink_folder_name, uniqueness_score, duplicate_match_percent, avatar_face_status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+    [
+      slug,
+      name,
+      bio || '',
+      cleanAvatarUrl,
+      country || '',
+      age || null,
+      req.user.id,
+      pinnedAccountId,
+      name,
+      hasAvatar ? null : 100.0,
+      hasAvatar ? null : 0,
+      hasAvatar ? 'pending' : 'no_avatar'
+    ]
   );
 
   const subject = await dbGet(`SELECT ${getSubjectSafeColumns('')} FROM subjects WHERE id = ?`, [result.lastID]);
@@ -1530,17 +1546,37 @@ router.patch('/my-subjects/:id', userAuth, asyncHandler(async (req, res) => {
     values.push(bio);
   }
   if (avatar_url !== undefined) {
-    if (subject.avatar_url && subject.avatar_url !== avatar_url) {
-      await cloudStorage.deleteAvatar(subject.avatar_url, {
-        accountId: subject.imglink_account_id || null,
-        subjectId: subject.id
-      }).catch(err => {
-        console.warn(`[User Subject PATCH] Error deleting old avatar ${subject.avatar_url}:`, err.message);
-      });
-      updates.push('embedding = NULL', 'duplicate_match_percent = NULL', 'duplicate_match_subject_id = NULL');
+    const nextAvatarUrl = avatar_url ? String(avatar_url).trim() : null;
+    const prevAvatarUrl = subject.avatar_url ? String(subject.avatar_url).trim() : null;
+    if (prevAvatarUrl !== nextAvatarUrl) {
+      if (prevAvatarUrl) {
+        await cloudStorage.deleteAvatar(prevAvatarUrl, {
+          accountId: subject.imglink_account_id || null,
+          subjectId: subject.id
+        }).catch(err => {
+          console.warn(`[User Subject PATCH] Error deleting old avatar ${prevAvatarUrl}:`, err.message);
+        });
+      }
+      if (nextAvatarUrl) {
+        updates.push(
+          'embedding = NULL',
+          'duplicate_match_percent = NULL',
+          'duplicate_match_subject_id = NULL',
+          'uniqueness_score = NULL',
+          "avatar_face_status = 'pending'"
+        );
+      } else {
+        updates.push(
+          'embedding = NULL',
+          'duplicate_match_percent = 0',
+          'duplicate_match_subject_id = NULL',
+          'uniqueness_score = 100.0',
+          "avatar_face_status = 'no_avatar'"
+        );
+      }
     }
     updates.push('avatar_url = ?');
-    values.push(avatar_url || null);
+    values.push(nextAvatarUrl);
   }
   if (country !== undefined) {
     updates.push('country = ?');
@@ -1656,6 +1692,8 @@ router.post('/my-subjects/:id/avatar', userAuth, asyncHandler(async (req, res) =
          embedding = NULL,
          duplicate_match_percent = NULL,
          duplicate_match_subject_id = NULL,
+         uniqueness_score = NULL,
+         avatar_face_status = 'pending',
          updated_at = datetime('now')
      WHERE id = ?`,
     [avatarUrl, resolvedAccountId, lockedFolder, id]
