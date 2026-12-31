@@ -4130,8 +4130,162 @@ async function loadAISettings() {
     const uiDbProv = (rawDbProv === 'local' || rawDbProv === 'sqlite') ? 'local' : 'cloud';
     if ($('#database-provider')) $('#database-provider').value = uiDbProv;
     if ($('#supabase-connection-string')) $('#supabase-connection-string').value = s.supabase_connection_string || '';
+
+    applyEmailSettingsToUI(s);
   } catch (err) {
     showToast('Failed to load AI settings: ' + err.message, 'error');
+  }
+}
+
+let emailBaseUrlState = {
+  pinned: '',
+  detected: '',
+  userCleared: false,
+};
+
+function isLocalhostUrl(urlStr) {
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  } catch (_) {
+    return false;
+  }
+}
+
+function renderEmailBaseUrlUI() {
+  const input = $('#email-base-url');
+  const hint = $('#email-base-url-hint');
+  const clearBtn = $('#btn-clear-email-base-url');
+  const pinBtn = $('#btn-pin-email-base-url');
+
+  const detected = emailBaseUrlState.detected || window.location.origin;
+  const pinned = emailBaseUrlState.pinned || '';
+
+  if (input) {
+    input.value = pinned || detected;
+  }
+  if (clearBtn) {
+    clearBtn.style.display = pinned ? 'inline-flex' : 'none';
+  }
+  if (pinBtn) {
+    pinBtn.style.display = (!pinned || pinned !== detected) ? 'inline-flex' : 'none';
+  }
+  if (hint) {
+    if (pinned) {
+      hint.innerHTML = `<strong style="color:#10b981;">Pinned in DB:</strong> <code>${escapeHtml(pinned)}</code> • Detected host: <code>${escapeHtml(detected)}</code>`;
+    } else {
+      hint.innerHTML = `Auto-detected from hosting: <code>${escapeHtml(detected)}</code>. Click <strong>Pin Host</strong> on production to lock this URL in the database (safe against Host Header spoofing).`;
+    }
+  }
+}
+
+function applyEmailSettingsToUI(s) {
+  if (!s) return;
+
+  if ($('#email-enabled')) {
+    $('#email-enabled').checked = s.email_enabled !== 0 && s.email_enabled !== false;
+  }
+  if ($('#mailjet-sender-email')) {
+    $('#mailjet-sender-email').value = s.mailjet_sender_email || '';
+  }
+  if ($('#mailjet-sender-name')) {
+    $('#mailjet-sender-name').value = s.mailjet_sender_name || '';
+  }
+  if ($('#mailjet-api-base-url')) {
+    $('#mailjet-api-base-url').value = s.mailjet_api_base_url || 'https://api.mailjet.com';
+  }
+  if ($('#password-reset-token-ttl')) {
+    $('#password-reset-token-ttl').value = s.password_reset_token_ttl_min || 30;
+  }
+
+  emailBaseUrlState.pinned = (s.email_base_url || '').trim();
+  emailBaseUrlState.detected = (s.detected_base_url || window.location.origin).trim();
+  emailBaseUrlState.userCleared = false;
+  renderEmailBaseUrlUI();
+
+  const statusBox = $('#email-env-status-box');
+  if (statusBox) {
+    const provider = escapeHtml(s.email_provider || 'mailjet');
+    const keyOk = Boolean(s.mailjet_api_key_configured);
+    const secretOk = Boolean(s.mailjet_secret_key_configured);
+    const dotColor = (keyOk && secretOk) ? '#10b981' : '#ef4444';
+    statusBox.innerHTML =
+      `<span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:${dotColor};">` +
+      `<span style="width:8px;height:8px;border-radius:50%;background:${dotColor};display:inline-block;"></span>` +
+      `Provider (.env): <code>${provider}</code></span> • ` +
+      `API Key: <strong style="color:${keyOk ? '#10b981' : '#ef4444'};">${keyOk ? 'Configured' : 'Missing'}</strong> • ` +
+      `Secret Key: <strong style="color:${secretOk ? '#10b981' : '#ef4444'};">${secretOk ? 'Configured' : 'Missing'}</strong>`;
+  }
+}
+
+function copyEmailBaseUrl() {
+  const input = $('#email-base-url');
+  if (!input || !input.value) return;
+  navigator.clipboard?.writeText(input.value).then(() => {
+    showToast('Site Base URL copied to clipboard!', 'success');
+  }).catch(() => {
+    input.select();
+    document.execCommand('copy');
+    showToast('Site Base URL copied!', 'success');
+  });
+}
+
+function pinDetectedEmailBaseUrl() {
+  const detected = emailBaseUrlState.detected || window.location.origin;
+  emailBaseUrlState.pinned = detected;
+  emailBaseUrlState.userCleared = false;
+  renderEmailBaseUrlUI();
+  showToast('Host URL staged — click Save Configuration to persist.', 'info');
+}
+
+function clearPinnedEmailBaseUrl() {
+  emailBaseUrlState.pinned = '';
+  emailBaseUrlState.userCleared = true;
+  renderEmailBaseUrlUI();
+  showToast('Switched back to auto-detected URL — click Save Configuration to persist.', 'info');
+}
+
+async function sendAdminTestEmail() {
+  const btn = $('#btn-test-email');
+  const indicator = $('#test-email-result');
+  const to = $('#test-email-recipient')?.value?.trim() || '';
+
+  if (!to) {
+    showToast('Enter a recipient email address first.', 'error');
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (indicator) {
+    indicator.className = 'test-result-indicator';
+    indicator.style.display = 'inline-block';
+    indicator.textContent = 'Sending test email...';
+  }
+
+  try {
+    const res = await api('/api/admin/email/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        to,
+        sender_email: $('#mailjet-sender-email')?.value?.trim() || '',
+        sender_name: $('#mailjet-sender-name')?.value?.trim() || '',
+        api_base_url: $('#mailjet-api-base-url')?.value?.trim() || '',
+        base_url: emailBaseUrlState.pinned || emailBaseUrlState.detected || window.location.origin,
+      })
+    });
+    if (indicator) {
+      indicator.className = 'test-result-indicator success';
+      indicator.textContent = `✓ ${res.message || 'Test email sent!'}`;
+    }
+    showToast(res.message || 'Test email sent!', 'success');
+  } catch (err) {
+    if (indicator) {
+      indicator.className = 'test-result-indicator error';
+      indicator.textContent = `✗ ${err.message}`;
+    }
+    showToast(err.message || 'Test email failed', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -4172,7 +4326,17 @@ async function saveAISettings() {
     imglink_api_keys: validAccounts,
     catbox_userhash: $('#catbox-userhash')?.value?.trim() || '',
     database_provider: $('#database-provider')?.value || 'local',
-    supabase_connection_string: $('#supabase-connection-string')?.value?.trim() || ''
+    supabase_connection_string: $('#supabase-connection-string')?.value?.trim() || '',
+    email_enabled: $('#email-enabled')?.checked ? 1 : 0,
+    mailjet_sender_email: $('#mailjet-sender-email')?.value?.trim() || '',
+    mailjet_sender_name: $('#mailjet-sender-name')?.value?.trim() || '',
+    mailjet_api_base_url: $('#mailjet-api-base-url')?.value?.trim() || 'https://api.mailjet.com',
+    password_reset_token_ttl_min: parseInt($('#password-reset-token-ttl')?.value || '30', 10) || 30,
+    email_base_url:
+      emailBaseUrlState.pinned ||
+      (!emailBaseUrlState.userCleared && emailBaseUrlState.detected && !isLocalhostUrl(emailBaseUrlState.detected)
+        ? emailBaseUrlState.detected
+        : '')
   };
 
   try {
@@ -4181,6 +4345,7 @@ async function saveAISettings() {
       body: JSON.stringify(payload)
     });
     if (res.success) {
+      if (res.settings) applyEmailSettingsToUI(res.settings);
       if (Array.isArray(res.settings?.imglink_api_keys) && res.settings.imglink_api_keys.length > 0) {
         imglinkAccountsState = res.settings.imglink_api_keys.map((a, idx) => ({
           id: a.id || `acct_${idx + 1}`,
@@ -4442,6 +4607,10 @@ function copySchedulerServerUrl() {
 window.loadSchedulerPairSettings = loadSchedulerPairSettings;
 window.saveSchedulerPairSettings = saveSchedulerPairSettings;
 window.copySchedulerServerUrl = copySchedulerServerUrl;
+window.copyEmailBaseUrl = copyEmailBaseUrl;
+window.pinDetectedEmailBaseUrl = pinDetectedEmailBaseUrl;
+window.clearPinnedEmailBaseUrl = clearPinnedEmailBaseUrl;
+window.sendAdminTestEmail = sendAdminTestEmail;
 
 async function testLLMConnection() {
   const btn = $('#btn-test-llm');

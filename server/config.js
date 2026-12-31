@@ -26,7 +26,9 @@ module.exports = {
   // Server
   PORT: parseInt(process.env.PORT || '3010', 10),
   NODE_ENV: process.env.NODE_ENV || 'development',
-  BASE_URL: process.env.BASE_URL || `http://localhost:${process.env.PORT || '3010'}`,
+  EXPLICIT_BASE_URL: (process.env.BASE_URL || '').trim().replace(/\/+$/, ''),
+  RENDER_EXTERNAL_URL: (process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, ''),
+  BASE_URL: (process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT || '3010'}`).trim().replace(/\/+$/, ''),
 
   // JWT
   JWT_SECRET: process.env.JWT_SECRET || 'dev-jwt-secret-change-in-production',
@@ -57,6 +59,16 @@ module.exports = {
   LLM_MODEL: process.env.LLM_MODEL || 'llama3.2-vision',
   FACE_API_ENDPOINT: process.env.FACE_API_ENDPOINT || 'oxrynajtae/FaceComparision',
   FACE_API_KEY: process.env.FACE_API_KEY || '',
+
+  // Email Service (provider-agnostic; Mailjet Send API v3.1 adapter)
+  EMAIL_PROVIDER: (process.env.EMAIL_PROVIDER || 'mailjet').trim().toLowerCase(),
+  MAILJET_API_KEY: (process.env.MAILJET_API_KEY || '').trim(),
+  MAILJET_SECRET_KEY: (process.env.MAILJET_SECRET_KEY || '').trim(),
+  MAILJET_SENDER_EMAIL: (process.env.MAILJET_SENDER_EMAIL || '').trim(),
+  MAILJET_SENDER_NAME: (process.env.MAILJET_SENDER_NAME || '').trim(),
+  MAILJET_API_BASE_URL: (process.env.MAILJET_API_BASE_URL || 'https://api.mailjet.com').trim().replace(/\/+$/, ''),
+  MAILJET_SANDBOX_MODE: String(process.env.MAILJET_SANDBOX_MODE || 'false').trim().toLowerCase() === 'true',
+  PASSWORD_RESET_TOKEN_TTL_MIN: Math.max(5, parseInt(process.env.PASSWORD_RESET_TOKEN_TTL_MIN || '30', 10) || 30),
 
   // Admin Defaults
   ADMIN_DEFAULT_USER: process.env.ADMIN_DEFAULT_USER || process.env.ADMIN_USER || 'admin',

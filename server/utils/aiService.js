@@ -44,7 +44,13 @@ async function getAISettings() {
         streamtape_key: row.streamtape_key || config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
         storage_provider: row.storage_provider || defaultStorageProvider,
         supabase_connection_string: row.supabase_connection_string || envDbUrl,
-        database_provider: row.database_provider || defaultDbProvider
+        database_provider: row.database_provider || defaultDbProvider,
+        email_enabled: row.email_enabled !== undefined && row.email_enabled !== null ? (Number(row.email_enabled) !== 0 ? 1 : 0) : 1,
+        mailjet_sender_email: (row.mailjet_sender_email || config.MAILJET_SENDER_EMAIL || '').trim(),
+        mailjet_sender_name: (row.mailjet_sender_name || config.MAILJET_SENDER_NAME || '').trim(),
+        mailjet_api_base_url: (row.mailjet_api_base_url || config.MAILJET_API_BASE_URL || 'https://api.mailjet.com').trim().replace(/\/+$/, ''),
+        password_reset_token_ttl_min: Math.max(5, Math.min(1440, parseInt(row.password_reset_token_ttl_min ?? config.PASSWORD_RESET_TOKEN_TTL_MIN ?? 30, 10) || 30)),
+        email_base_url: (row.email_base_url || '').trim().replace(/\/+$/, '')
       };
     }
   } catch (err) {
@@ -71,7 +77,13 @@ async function getAISettings() {
     streamtape_key: config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
     storage_provider: defaultStorageProvider,
     supabase_connection_string: envDbUrl,
-    database_provider: defaultDbProvider
+    database_provider: defaultDbProvider,
+    email_enabled: 1,
+    mailjet_sender_email: (config.MAILJET_SENDER_EMAIL || '').trim(),
+    mailjet_sender_name: (config.MAILJET_SENDER_NAME || '').trim(),
+    mailjet_api_base_url: (config.MAILJET_API_BASE_URL || 'https://api.mailjet.com').trim().replace(/\/+$/, ''),
+    password_reset_token_ttl_min: Math.max(5, Math.min(1440, parseInt(config.PASSWORD_RESET_TOKEN_TTL_MIN ?? 30, 10) || 30)),
+    email_base_url: ''
   };
 }
 
@@ -107,6 +119,31 @@ async function updateAISettings(settings) {
 
   const nextImgLinkKeysJson = JSON.stringify(nextImgLinkAccounts);
 
+  const normalizeOptionalHttpUrl = (val, fallback = '') => {
+    const clean = String(val ?? '').trim().replace(/\/+$/, '');
+    if (!clean) return fallback;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return clean;
+      }
+    } catch (_) {}
+    return fallback;
+  };
+
+  const nextApiBaseUrl = settings.mailjet_api_base_url !== undefined
+    ? normalizeOptionalHttpUrl(settings.mailjet_api_base_url, 'https://api.mailjet.com')
+    : (current.mailjet_api_base_url || 'https://api.mailjet.com');
+
+  const nextEmailBaseUrl = settings.email_base_url !== undefined
+    ? normalizeOptionalHttpUrl(settings.email_base_url, '')
+    : (current.email_base_url || '');
+
+  const rawTtl = settings.password_reset_token_ttl_min !== undefined
+    ? settings.password_reset_token_ttl_min
+    : current.password_reset_token_ttl_min;
+  const nextTtl = Math.max(5, Math.min(1440, parseInt(rawTtl, 10) || 30));
+
   const updated = {
     llm_endpoint: settings.llm_endpoint ?? current.llm_endpoint,
     llm_api_key: settings.llm_api_key !== undefined ? settings.llm_api_key : current.llm_api_key,
@@ -125,7 +162,13 @@ async function updateAISettings(settings) {
     streamtape_key: settings.streamtape_key !== undefined ? settings.streamtape_key : current.streamtape_key,
     storage_provider: settings.storage_provider ?? current.storage_provider,
     supabase_connection_string: settings.supabase_connection_string !== undefined ? settings.supabase_connection_string : current.supabase_connection_string,
-    database_provider: settings.database_provider ?? current.database_provider
+    database_provider: settings.database_provider ?? current.database_provider,
+    email_enabled: settings.email_enabled !== undefined ? (settings.email_enabled ? 1 : 0) : current.email_enabled,
+    mailjet_sender_email: settings.mailjet_sender_email !== undefined ? String(settings.mailjet_sender_email || '').trim() : current.mailjet_sender_email,
+    mailjet_sender_name: settings.mailjet_sender_name !== undefined ? String(settings.mailjet_sender_name || '').trim() : current.mailjet_sender_name,
+    mailjet_api_base_url: nextApiBaseUrl,
+    password_reset_token_ttl_min: nextTtl,
+    email_base_url: nextEmailBaseUrl
   };
 
   await dbRun(
@@ -147,6 +190,12 @@ async function updateAISettings(settings) {
       storage_provider = ?,
       supabase_connection_string = ?,
       database_provider = ?,
+      email_enabled = ?,
+      mailjet_sender_email = ?,
+      mailjet_sender_name = ?,
+      mailjet_api_base_url = ?,
+      password_reset_token_ttl_min = ?,
+      email_base_url = ?,
       updated_at = CURRENT_TIMESTAMP
     WHERE id = 1`,
     [
@@ -166,7 +215,13 @@ async function updateAISettings(settings) {
       updated.streamtape_key,
       updated.storage_provider,
       updated.supabase_connection_string,
-      updated.database_provider
+      updated.database_provider,
+      updated.email_enabled,
+      updated.mailjet_sender_email,
+      updated.mailjet_sender_name,
+      updated.mailjet_api_base_url,
+      updated.password_reset_token_ttl_min,
+      updated.email_base_url
     ]
   );
 
@@ -193,6 +248,12 @@ async function updateAISettings(settings) {
           storage_provider = ?,
           supabase_connection_string = ?,
           database_provider = ?,
+          email_enabled = ?,
+          mailjet_sender_email = ?,
+          mailjet_sender_name = ?,
+          mailjet_api_base_url = ?,
+          password_reset_token_ttl_min = ?,
+          email_base_url = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = 1`,
         [
@@ -212,7 +273,13 @@ async function updateAISettings(settings) {
           updated.streamtape_key,
           updated.storage_provider,
           updated.supabase_connection_string,
-          updated.database_provider
+          updated.database_provider,
+          updated.email_enabled,
+          updated.mailjet_sender_email,
+          updated.mailjet_sender_name,
+          updated.mailjet_api_base_url,
+          updated.password_reset_token_ttl_min,
+          updated.email_base_url
         ],
         () => {}
       );

@@ -1102,7 +1102,7 @@
           <div class="view-header">
             <div class="view-header-left">
               <h1>AI, Cloud Storage & Database Configuration</h1>
-              <p class="view-subtitle">Configure Vision LLMs, Face Recognition, Cloud Storage (ImgLink & Catbox), and Supabase PostgreSQL persistence.</p>
+              <p class="view-subtitle">Configure Vision LLMs, Face Recognition, Cloud Storage (ImgLink & Catbox), Database, Remote Scheduler, and Email Service.</p>
             </div>
             <div class="view-header-actions">
               <button class="btn btn-primary" id="btn-save-ai-config" onclick="saveAISettings()">
@@ -1447,6 +1447,79 @@
                     Save Scheduler Connection
                   </button>
                   <span id="scheduler-pair-result" class="test-result-indicator"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Transactional Email Service Card -->
+            <div class="card ai-card" id="email-service-card">
+              <div class="ai-card-header">
+                <div class="ai-card-icon" style="background: rgba(231, 76, 60, 0.15); color: #e74c3c;">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>
+                    <polyline points="22,6 12,13 2,6"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Email Service (Sign-Up &amp; Password Reset)</h3>
+                  <p class="ai-card-desc">Configure sender details, reset-link expiry, and site Base URL. Provider selection and API keys remain locked in <code>.env</code>.</p>
+                </div>
+              </div>
+
+              <div class="ai-form-body">
+                <div class="form-group" id="email-env-status-box" style="padding: 10px 12px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); font-size: 0.85rem;">
+                  Loading <code>.env</code> email provider status...
+                </div>
+
+                <div class="form-group">
+                  <label class="form-checkbox" style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+                    <input type="checkbox" id="email-enabled" checked>
+                    <span>Enable Transactional Emails</span>
+                  </label>
+                  <span class="form-hint">Toggle off to pause welcome and password-reset emails without redeploying.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="email-base-url">Site Base URL (Auto-detected from Hosting)</label>
+                  <div class="input-with-toggle">
+                    <input type="text" id="email-base-url" class="form-input" readonly value="">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="copyEmailBaseUrl()">Copy URL</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-pin-email-base-url" onclick="pinDetectedEmailBaseUrl()" title="Save the detected hosting URL to database for reset links">Pin Host</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-email-base-url" onclick="clearPinnedEmailBaseUrl()" style="display:none;" title="Switch back to automatic hosting URL detection">Use Auto</button>
+                  </div>
+                  <span class="form-hint" id="email-base-url-hint">Automatically fetched from the current host (like Shareable Content Share URL). Used for password reset links, welcome buttons, and sitemap.xml.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="mailjet-sender-email">Sender Email Address</label>
+                  <input type="email" id="mailjet-sender-email" class="form-input" placeholder="no-reply@yourdomain.com">
+                  <span class="form-hint">Must be a verified sender address or domain in your email provider dashboard.</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="mailjet-sender-name">Sender Display Name</label>
+                  <input type="text" id="mailjet-sender-name" class="form-input" placeholder="MediaShare">
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="mailjet-api-base-url">API Base URL <span class="badge-optional">(Advanced)</span></label>
+                  <input type="url" id="mailjet-api-base-url" class="form-input" placeholder="https://api.mailjet.com">
+                  <span class="form-hint">Default: <code>https://api.mailjet.com</code></span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="password-reset-token-ttl">Password Reset Link Expiry (minutes)</label>
+                  <input type="number" id="password-reset-token-ttl" class="form-input" min="5" max="1440" step="1" value="30">
+                  <span class="form-hint">How long a password-reset link stays valid (5 to 1440 minutes).</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="test-email-recipient">Test Recipient Email</label>
+                  <div class="input-with-toggle">
+                    <input type="email" id="test-email-recipient" class="form-input" placeholder="you@example.com">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-test-email" onclick="sendAdminTestEmail()">Send Test</button>
+                  </div>
+                  <span id="test-email-result" class="test-result-indicator"></span>
                 </div>
               </div>
             </div>

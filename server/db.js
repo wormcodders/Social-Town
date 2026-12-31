@@ -465,6 +465,12 @@ async function runSupabaseMigrations(pool) {
       scheduler_pair_enabled INTEGER DEFAULT 0,
       scheduler_pair_password_hash TEXT DEFAULT '',
       scheduler_last_connected_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+      email_enabled INTEGER DEFAULT 1,
+      mailjet_sender_email TEXT DEFAULT '',
+      mailjet_sender_name TEXT DEFAULT '',
+      mailjet_api_base_url TEXT DEFAULT 'https://api.mailjet.com',
+      password_reset_token_ttl_min INTEGER DEFAULT 30,
+      email_base_url TEXT DEFAULT '',
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -556,6 +562,19 @@ async function runSupabaseMigrations(pool) {
       user_agent TEXT DEFAULT '',
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash VARCHAR(64) UNIQUE NOT NULL,
+      expires_at_ms BIGINT NOT NULL,
+      used_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+      requested_ip VARCHAR(100) DEFAULT '',
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);
+    CREATE INDEX IF NOT EXISTS idx_password_reset_expires ON password_reset_tokens(expires_at_ms);
 
     CREATE TABLE IF NOT EXISTS imglink_upload_events (
       id SERIAL PRIMARY KEY,
@@ -659,7 +678,13 @@ async function runSupabaseMigrations(pool) {
         ADD COLUMN IF NOT EXISTS streamtape_key TEXT DEFAULT '',
         ADD COLUMN IF NOT EXISTS scheduler_pair_enabled INTEGER DEFAULT 0,
         ADD COLUMN IF NOT EXISTS scheduler_pair_password_hash TEXT DEFAULT '',
-        ADD COLUMN IF NOT EXISTS scheduler_last_connected_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`,
+        ADD COLUMN IF NOT EXISTS scheduler_last_connected_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+        ADD COLUMN IF NOT EXISTS email_enabled INTEGER DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS mailjet_sender_email TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS mailjet_sender_name TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS mailjet_api_base_url TEXT DEFAULT 'https://api.mailjet.com',
+        ADD COLUMN IF NOT EXISTS password_reset_token_ttl_min INTEGER DEFAULT 30,
+        ADD COLUMN IF NOT EXISTS email_base_url TEXT DEFAULT ''`,
       `ALTER TABLE traffic_logs
         ADD COLUMN IF NOT EXISTS referrer TEXT DEFAULT '',
         ADD COLUMN IF NOT EXISTS referrer_domain VARCHAR(150) DEFAULT ''`,
@@ -700,14 +725,20 @@ async function runSupabaseMigrations(pool) {
           catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN $3 ELSE catbox_userhash END,
           streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN $4 ELSE streamtape_login END,
           streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN $5 ELSE streamtape_key END,
-          storage_provider = CASE WHEN storage_provider = '' OR storage_provider IS NULL THEN 'cloud' ELSE storage_provider END
+          storage_provider = CASE WHEN storage_provider = '' OR storage_provider IS NULL THEN 'cloud' ELSE storage_provider END,
+          mailjet_sender_email = CASE WHEN mailjet_sender_email = '' OR mailjet_sender_email IS NULL THEN $6 ELSE mailjet_sender_email END,
+          mailjet_sender_name = CASE WHEN mailjet_sender_name = '' OR mailjet_sender_name IS NULL THEN $7 ELSE mailjet_sender_name END,
+          mailjet_api_base_url = CASE WHEN mailjet_api_base_url = '' OR mailjet_api_base_url IS NULL THEN $8 ELSE mailjet_api_base_url END
         WHERE id = 1`,
         [
           config.DATABASE_URL || '',
           config.IMGLINK_API_KEY || '',
           config.CATBOX_USERHASH || '',
           config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
-          config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || ''
+          config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
+          config.MAILJET_SENDER_EMAIL || '',
+          config.MAILJET_SENDER_NAME || '',
+          config.MAILJET_API_BASE_URL || 'https://api.mailjet.com'
         ]
       );
     } catch (syncErr) {
@@ -1052,6 +1083,12 @@ async function runMigrations() {
     "  scheduler_pair_enabled INTEGER DEFAULT 0,",
     "  scheduler_pair_password_hash TEXT DEFAULT '',",
     "  scheduler_last_connected_at DATETIME DEFAULT NULL,",
+    "  email_enabled INTEGER DEFAULT 1,",
+    "  mailjet_sender_email TEXT DEFAULT '',",
+    "  mailjet_sender_name TEXT DEFAULT '',",
+    "  mailjet_api_base_url TEXT DEFAULT 'https://api.mailjet.com',",
+    "  password_reset_token_ttl_min INTEGER DEFAULT 30,",
+    "  email_base_url TEXT DEFAULT '',",
     "  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP",
     ");",
     "INSERT OR IGNORE INTO ai_settings (id) VALUES (1);",
@@ -1139,6 +1176,18 @@ async function runMigrations() {
     ");",
     "CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);",
     "CREATE INDEX IF NOT EXISTS idx_user_sessions_created ON user_sessions(created_at);",
+    "CREATE TABLE IF NOT EXISTS password_reset_tokens (",
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "  user_id INTEGER NOT NULL,",
+    "  token_hash TEXT UNIQUE NOT NULL,",
+    "  expires_at_ms INTEGER NOT NULL,",
+    "  used_at DATETIME DEFAULT NULL,",
+    "  requested_ip TEXT DEFAULT '',",
+    "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,",
+    "  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);",
+    "CREATE INDEX IF NOT EXISTS idx_password_reset_expires ON password_reset_tokens(expires_at_ms);",
     "CREATE TABLE IF NOT EXISTS imglink_upload_events (",
     "  id INTEGER PRIMARY KEY AUTOINCREMENT,",
     "  account_id TEXT NOT NULL,",
@@ -1252,7 +1301,13 @@ async function runMigrations() {
       ['database_provider', "TEXT DEFAULT 'sqlite'"],
       ['scheduler_pair_enabled', 'INTEGER DEFAULT 0'],
       ['scheduler_pair_password_hash', "TEXT DEFAULT ''"],
-      ['scheduler_last_connected_at', 'DATETIME DEFAULT NULL']
+      ['scheduler_last_connected_at', 'DATETIME DEFAULT NULL'],
+      ['email_enabled', 'INTEGER DEFAULT 1'],
+      ['mailjet_sender_email', "TEXT DEFAULT ''"],
+      ['mailjet_sender_name', "TEXT DEFAULT ''"],
+      ['mailjet_api_base_url', "TEXT DEFAULT 'https://api.mailjet.com'"],
+      ['password_reset_token_ttl_min', 'INTEGER DEFAULT 30'],
+      ['email_base_url', "TEXT DEFAULT ''"]
     ]);
 
     await sqliteRun("UPDATE ai_settings SET face_api_endpoint = 'oxrynajtae/FaceComparision' WHERE face_api_endpoint LIKE '%localhost:5001%' OR face_api_endpoint = '' OR face_api_endpoint IS NULL");
@@ -1261,13 +1316,19 @@ async function runMigrations() {
         streamtape_login = CASE WHEN streamtape_login = '' OR streamtape_login IS NULL THEN ? ELSE streamtape_login END,
         streamtape_key = CASE WHEN streamtape_key = '' OR streamtape_key IS NULL THEN ? ELSE streamtape_key END,
         imglink_api_key = CASE WHEN imglink_api_key = '' OR imglink_api_key IS NULL THEN ? ELSE imglink_api_key END,
-        catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN ? ELSE catbox_userhash END
+        catbox_userhash = CASE WHEN catbox_userhash = '' OR catbox_userhash IS NULL THEN ? ELSE catbox_userhash END,
+        mailjet_sender_email = CASE WHEN mailjet_sender_email = '' OR mailjet_sender_email IS NULL THEN ? ELSE mailjet_sender_email END,
+        mailjet_sender_name = CASE WHEN mailjet_sender_name = '' OR mailjet_sender_name IS NULL THEN ? ELSE mailjet_sender_name END,
+        mailjet_api_base_url = CASE WHEN mailjet_api_base_url = '' OR mailjet_api_base_url IS NULL THEN ? ELSE mailjet_api_base_url END
       WHERE id = 1`,
       [
         config.STREAMTAPE_LOGIN || process.env.STREAMTAPE_LOGIN || '',
         config.STREAMTAPE_KEY || process.env.STREAMTAPE_KEY || '',
         config.IMGLINK_API_KEY || '',
-        config.CATBOX_USERHASH || ''
+        config.CATBOX_USERHASH || '',
+        config.MAILJET_SENDER_EMAIL || '',
+        config.MAILJET_SENDER_NAME || '',
+        config.MAILJET_API_BASE_URL || 'https://api.mailjet.com'
       ]
     );
 

@@ -10,6 +10,14 @@ const aiService = require('../utils/aiService');
 const aiWorker = require('../utils/aiBackgroundWorker');
 const cloudStorage = require('../utils/cloudStorage');
 const faceSearch = require('../utils/faceSearch');
+const mailer = require('../utils/mailer');
+const { resolveClientIp } = require('../utils/trafficAnalytics');
+const {
+  issuePasswordResetToken,
+  findValidResetToken,
+  consumeResetTokenAndUpdatePassword,
+  checkForgotPasswordRateLimit,
+} = require('../utils/passwordReset');
 const {
   getSubjectCardColumns,
   getSubjectSafeColumns,
@@ -21,6 +29,8 @@ const {
   registerSchema,
   loginSchema,
   passwordChangeSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
   updateProfileSchema,
   createSubjectSchema: createUserSubjectSchema,
   updateSubjectSchema: updateUserSubjectSchema,
@@ -101,6 +111,21 @@ router.post('/register', asyncHandler(async (req, res) => {
 
   await recordUserSession(userId, req);
 
+  // Send welcome email (fail-open: delivery issues never block account creation)
+  let emailSent = false;
+  try {
+    const baseUrl = await mailer.resolveEffectiveBaseUrl();
+    const mailResult = await mailer.sendWelcomeEmail({
+      to: normalizedEmail,
+      username: trimmedUsername,
+      baseUrl,
+    });
+    emailSent = Boolean(mailResult?.sent);
+  } catch (mailErr) {
+    console.warn('[User Register] Welcome email error:', mailErr.message);
+    await logSystemError('mailjet', 'Welcome email exception', mailErr.message, '/api/user/register');
+  }
+
   res.status(201).json({
     user: {
       id: userId,
@@ -108,6 +133,7 @@ router.post('/register', asyncHandler(async (req, res) => {
       email: normalizedEmail,
     },
     token,
+    email_sent: emailSent,
   });
 }));
 
@@ -293,13 +319,131 @@ const handlePasswordUpdate = asyncHandler(async (req, res) => {
 
   // Hash new password
   const newHash = await bcrypt.hash(new_password, 12);
-  await dbRun('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.id]);
+  await dbRun(
+    "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?",
+    [newHash, req.user.id]
+  );
 
   res.json({ success: true, message: 'Password updated successfully' });
 });
 
 router.post('/me/password', userAuth, handlePasswordUpdate);
 router.post('/password', userAuth, handlePasswordUpdate);
+
+// POST /api/user/forgot-password - Request a password reset link via email (anti-enumeration)
+const GENERIC_FORGOT_PASSWORD_MSG =
+  'If an account with that email exists, we have sent a password reset link.';
+
+router.post('/forgot-password', asyncHandler(async (req, res) => {
+  const validation = forgotPasswordSchema.safeParse(req.body);
+  if (!validation.success) {
+    const errorMsg = validation.error.errors[0]?.message || 'Please enter a valid email address';
+    return res.status(400).json({ error: errorMsg, details: validation.error.errors });
+  }
+
+  const normalizedEmail = normalizeEmail(validation.data.email);
+  const limit = checkForgotPasswordRateLimit(req, normalizedEmail);
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({
+      error: `Too many reset requests. Please try again in ${limit.retryAfterSec} seconds.`,
+      retry_after: limit.retryAfterSec,
+    });
+  }
+
+  const user = await dbGet(
+    'SELECT id, username, email, is_active FROM users WHERE LOWER(email) = LOWER(?)',
+    [normalizedEmail]
+  );
+
+  if (user && Number(user.is_active) !== 0) {
+    try {
+      const requestedIp = resolveClientIp(req);
+      const { rawToken, ttlMinutes } = await issuePasswordResetToken(user.id, { requestedIp });
+      const baseUrl = await mailer.resolveEffectiveBaseUrl();
+      const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+      await mailer.sendPasswordResetEmail({
+        to: user.email,
+        username: user.username,
+        resetUrl,
+        ttlMinutes,
+      });
+    } catch (err) {
+      console.warn('[Forgot Password] Failed to process reset email:', err.message);
+      await logSystemError('mailjet', 'Password reset email exception', err.message, '/api/user/forgot-password');
+    }
+  }
+
+  res.json({
+    success: true,
+    message: GENERIC_FORGOT_PASSWORD_MSG,
+  });
+}));
+
+// GET /api/user/reset-password/validate - Verify a password reset token without consuming it
+router.get('/reset-password/validate', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const valid = await findValidResetToken(rawToken);
+  if (!valid) {
+    return res.status(400).json({
+      valid: false,
+      error: 'This password reset link is invalid or has expired.',
+    });
+  }
+  res.json({ valid: true });
+}));
+
+// POST /api/user/reset-password - Consume a reset token and update the user's password
+router.post('/reset-password', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const validation = resetPasswordSchema.safeParse(req.body);
+  if (!validation.success) {
+    const errorMsg = validation.error.errors[0]?.message || 'Validation failed';
+    return res.status(400).json({ error: errorMsg, details: validation.error.errors });
+  }
+
+  const { token, new_password } = validation.data;
+  const existingToken = await findValidResetToken(token);
+  if (!existingToken) {
+    return res.status(400).json({
+      error: 'This password reset link is invalid or has expired.',
+    });
+  }
+
+  const newHash = await bcrypt.hash(new_password, 12);
+  const result = await consumeResetTokenAndUpdatePassword(token, newHash);
+
+  if (!result.ok) {
+    return res.status(400).json({
+      error: 'This password reset link is invalid or has expired.',
+    });
+  }
+
+  // Send password-changed confirmation email (fail-open)
+  if (result.user?.email) {
+    try {
+      const baseUrl = await mailer.resolveEffectiveBaseUrl();
+      await mailer.sendPasswordChangedEmail({
+        to: result.user.email,
+        username: result.user.username,
+        baseUrl,
+      });
+    } catch (mailErr) {
+      console.warn('[Reset Password] Confirmation email error:', mailErr.message);
+      await logSystemError('mailjet', 'Password changed email exception', mailErr.message, '/api/user/reset-password');
+    }
+  }
+
+  // Clear existing auth cookie on this browser so user signs in with the new password
+  res.clearCookie('user_token');
+
+  res.json({
+    success: true,
+    message: 'Your password has been reset. You can now sign in with your new password.',
+  });
+}));
 
 // GET /api/user/likes - Get media liked by current user
 router.get('/likes', userAuth, asyncHandler(async (req, res) => {

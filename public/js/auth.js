@@ -233,8 +233,8 @@ const Auth = {
     });
     
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.message || 'Registration failed');
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.error || error.message || 'Registration failed');
     }
     
     const data = await res.json();
@@ -257,13 +257,73 @@ const Auth = {
     });
     
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.message || 'Login failed');
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.error || error.message || 'Login failed');
     }
     
     const data = await res.json();
     this.setUser(data.user);
     return data.user;
+  },
+
+  /**
+   * Request a password reset link by email
+   */
+  async requestPasswordReset(email) {
+    const res = await fetch('/api/user/forgot-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-csrf-token': this.csrfToken
+      },
+      credentials: 'include',
+      body: JSON.stringify({ email })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.message || 'Could not process reset request');
+    }
+    return data;
+  },
+
+  /**
+   * Validate a password reset token without consuming it
+   */
+  async validateResetToken(token) {
+    const res = await fetch(`/api/user/reset-password/validate?token=${encodeURIComponent(token || '')}`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store'
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.message || 'This password reset link is invalid or has expired.');
+    }
+    return data;
+  },
+
+  /**
+   * Complete password reset using a valid reset token
+   */
+  async resetPassword(token, newPassword) {
+    const res = await fetch('/api/user/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-csrf-token': this.csrfToken
+      },
+      credentials: 'include',
+      body: JSON.stringify({ token, new_password: newPassword })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.message || 'Could not reset password');
+    }
+    this.clearUser();
+    return data;
   },
   
   /**

@@ -317,6 +317,30 @@ const passwordChangeSchema = z.object({
 });
 
 /**
+ * Forgot Password Request Schema
+ */
+const forgotPasswordSchema = z.object({
+  email: z.string()
+    .trim()
+    .toLowerCase()
+    .max(254, 'Email must be at most 254 characters')
+    .regex(EMAIL_REGEX, 'Invalid email address'),
+});
+
+/**
+ * Password Reset Completion Schema
+ */
+const resetPasswordSchema = z.object({
+  token: z.string()
+    .trim()
+    .regex(/^[a-f0-9]{64}$/i, 'Invalid reset token'),
+  new_password: z.string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(100, 'Password must be at most 100 characters')
+    .refine(p => !hasControlChars(p), { message: 'Password contains invalid control characters' }),
+});
+
+/**
  * User Profile Update Schema
  */
 const updateProfileSchema = z.object({
@@ -419,6 +443,8 @@ module.exports = {
   loginSchema,
   adminLoginSchema,
   passwordChangeSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
   updateProfileSchema,
   createSubjectSchema,
   updateSubjectSchema,

@@ -10,12 +10,14 @@ const aiService = require('../utils/aiService');
 const aiWorker = require('../utils/aiBackgroundWorker');
 const cloudStorage = require('../utils/cloudStorage');
 const trafficAnalytics = require('../utils/trafficAnalytics');
+const mailer = require('../utils/mailer');
 const {
   getSubjectSafeColumns,
   getMediaSafeColumns,
   invalidateCache
 } = require('../utils/queryHelpers');
 const {
+  EMAIL_REGEX,
   adminLoginSchema: loginSchema,
   createSubjectSchema,
   updateSubjectSchema,
@@ -2563,16 +2565,136 @@ router.delete('/users/:id/messages/:messageId', adminAuth, asyncHandler(async (r
 // AI CONFIGURATION & INTELLIGENCE ENDPOINTS
 // ============================================
 
+function detectRequestBaseUrl(req) {
+  const host = req.get('host');
+  const rawProto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const proto = String(rawProto).split(',')[0].trim();
+  return host ? `${proto}://${host}`.replace(/\/+$/, '') : config.BASE_URL;
+}
+
+async function enrichAISettingsResponse(req, settings) {
+  const detectedBaseUrl = detectRequestBaseUrl(req);
+  const effectiveBaseUrl = await mailer.resolveEffectiveBaseUrl({
+    emailBaseUrl: settings?.email_base_url || '',
+  });
+  return {
+    ...settings,
+    email_provider: String(config.EMAIL_PROVIDER || 'mailjet').trim().toLowerCase(),
+    mailjet_api_key_configured: !mailer.isPlaceholderOrEmpty(config.MAILJET_API_KEY),
+    mailjet_secret_key_configured: !mailer.isPlaceholderOrEmpty(config.MAILJET_SECRET_KEY),
+    detected_base_url: detectedBaseUrl,
+    effective_base_url: effectiveBaseUrl,
+  };
+}
+
 // GET /api/admin/ai/settings - Get current AI configuration
 router.get('/ai/settings', adminAuth, asyncHandler(async (req, res) => {
   const settings = await aiService.getAISettings();
-  res.json({ settings });
+  res.json({ settings: await enrichAISettingsResponse(req, settings) });
 }));
 
 // POST /api/admin/ai/settings - Update AI configuration
 router.post('/ai/settings', adminAuth, asyncHandler(async (req, res) => {
-  const updated = await aiService.updateAISettings(req.body);
-  res.json({ success: true, settings: updated });
+  const body = { ...(req.body || {}) };
+  // Never accept provider or API secrets via Admin UI — keep strictly in .env
+  delete body.email_provider;
+  delete body.mailjet_api_key;
+  delete body.mailjet_secret_key;
+
+  if (body.mailjet_sender_email !== undefined) {
+    const cleanSender = String(body.mailjet_sender_email || '').trim();
+    if (cleanSender && !EMAIL_REGEX.test(cleanSender)) {
+      return res.status(400).json({ error: 'Sender email must be a valid email address.' });
+    }
+    body.mailjet_sender_email = cleanSender;
+  }
+
+  if (body.mailjet_api_base_url !== undefined) {
+    const cleanApiUrl = String(body.mailjet_api_base_url || '').trim().replace(/\/+$/, '');
+    if (cleanApiUrl && !mailer.isValidHttpBaseUrl(cleanApiUrl)) {
+      return res.status(400).json({ error: 'Mailjet API Base URL must start with http:// or https://.' });
+    }
+    body.mailjet_api_base_url = cleanApiUrl;
+  }
+
+  if (body.email_base_url !== undefined) {
+    const cleanBaseUrl = String(body.email_base_url || '').trim().replace(/\/+$/, '');
+    if (cleanBaseUrl && !mailer.isValidHttpBaseUrl(cleanBaseUrl)) {
+      return res.status(400).json({ error: 'Site Base URL must start with http:// or https://.' });
+    }
+    body.email_base_url = cleanBaseUrl;
+  }
+
+  const updated = await aiService.updateAISettings(body);
+  res.json({ success: true, settings: await enrichAISettingsResponse(req, updated) });
+}));
+
+// POST /api/admin/email/test - Send a test transactional email using .env provider/keys + UI sender settings
+router.post('/email/test', adminAuth, asyncHandler(async (req, res) => {
+  const to = String(req.body?.to || '').trim().toLowerCase();
+  if (!to || !EMAIL_REGEX.test(to)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid recipient email address.' });
+  }
+
+  if (
+    mailer.isPlaceholderOrEmpty(config.MAILJET_API_KEY) ||
+    mailer.isPlaceholderOrEmpty(config.MAILJET_SECRET_KEY)
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'MAILJET_API_KEY and MAILJET_SECRET_KEY must be set in .env before sending a test email.',
+    });
+  }
+
+  const dbSettings = await mailer.getEffectiveEmailSettings();
+  const senderEmail = req.body?.sender_email !== undefined
+    ? String(req.body.sender_email || '').trim()
+    : dbSettings.senderEmail;
+  if (!senderEmail || !EMAIL_REGEX.test(senderEmail)) {
+    return res.status(400).json({ success: false, error: 'Please configure a valid Sender Email address first.' });
+  }
+
+  const senderName = req.body?.sender_name !== undefined
+    ? String(req.body.sender_name || '').trim()
+    : dbSettings.senderName;
+  const apiBaseUrl = req.body?.api_base_url !== undefined
+    ? String(req.body.api_base_url || '').trim().replace(/\/+$/, '')
+    : dbSettings.apiBaseUrl;
+  if (apiBaseUrl && !mailer.isValidHttpBaseUrl(apiBaseUrl)) {
+    return res.status(400).json({ success: false, error: 'Mailjet API Base URL must start with http:// or https://.' });
+  }
+
+  const detectedBaseUrl = detectRequestBaseUrl(req);
+  const candidateBaseUrl = String(req.body?.base_url || '').trim().replace(/\/+$/, '');
+  const baseUrl = (candidateBaseUrl && mailer.isValidHttpBaseUrl(candidateBaseUrl))
+    ? candidateBaseUrl
+    : (dbSettings.emailBaseUrl || detectedBaseUrl);
+
+  const result = await mailer.sendTestEmail(
+    { to, baseUrl, appName: senderName || undefined },
+    {
+      senderEmail,
+      senderName,
+      apiBaseUrl: apiBaseUrl || 'https://api.mailjet.com',
+      forceSend: true,
+    }
+  );
+
+  if (!result.sent) {
+    return res.status(502).json({
+      success: false,
+      error: result.error || result.reason || 'Failed to send test email.',
+      errorCode: result.errorCode || null,
+      statusCode: result.statusCode || null,
+    });
+  }
+
+  res.json({
+    success: true,
+    provider: result.provider,
+    messageId: result.messageId,
+    message: `Test email sent to ${to}!`,
+  });
 }));
 
 // POST /api/admin/ai/test-llm - Test LLM connectivity & vision capability

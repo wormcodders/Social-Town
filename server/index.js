@@ -115,6 +115,13 @@ for (const dir of uploadDirs) {
   }
 }
 
+// Prevent reset token leakage via Referer header or browser cache
+app.use(['/reset-password', '/reset-password.html'], (req, res, next) => {
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
 // Serve static files
 app.use(express.static(path.join(config.ROOT_DIR, 'public'), {
   setHeaders: (res, filePath) => {
@@ -167,7 +174,8 @@ app.get('/sitemap.xml', async (req, res) => {
       ORDER BY updated_at DESC
     `);
     
-    const baseUrl = config.BASE_URL || `http://localhost:${config.PORT}`;
+    const mailer = require('./utils/mailer');
+    const baseUrl = await mailer.resolveEffectiveBaseUrl().catch(() => config.BASE_URL || `http://localhost:${config.PORT}`);
     const now = new Date().toISOString();
     
     // Generate XML
@@ -229,6 +237,18 @@ app.get(['/dashboard', '/dashboard.html'], (req, res) => {
 // Serve standalone user authentication page
 app.get('/login', (req, res) => {
   res.sendFile(path.join(config.ROOT_DIR, 'public', 'login.html'));
+});
+
+// Serve forgot-password page
+app.get(['/forgot-password', '/forgot-password.html'], (req, res) => {
+  res.sendFile(path.join(config.ROOT_DIR, 'public', 'forgot-password.html'));
+});
+
+// Serve reset-password page
+app.get(['/reset-password', '/reset-password.html'], (req, res) => {
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(config.ROOT_DIR, 'public', 'reset-password.html'));
 });
 
 // 404 handler

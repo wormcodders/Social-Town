@@ -10,23 +10,26 @@
   <link rel="stylesheet" href="/css/base.css">
   <style>
     .auth-page { display: grid; min-height: 100vh; place-items: center; padding: var(--space-6); }
-    .auth-card { width: min(100%, 440px); padding: var(--space-8); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
+    .auth-card { width: min(100%, 440px); padding: var(--space-8); background: var(--surface-raised, #ffffff); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
     .auth-brand { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text); font-size: 1.25rem; font-weight: 750; text-decoration: none; }
     .auth-brand-mark { display: grid; width: 32px; height: 32px; place-items: center; color: white; background: var(--primary); border-radius: 10px; }
     .auth-heading { margin: var(--space-7) 0 var(--space-2); font-size: 1.75rem; }
-    .auth-copy { margin: 0 0 var(--space-6); color: var(--text-2); }
-    .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1); padding: 4px; margin-bottom: var(--space-6); background: var(--surface-2); border-radius: var(--radius-lg); }
-    .auth-tab { min-height: 40px; border: 0; border-radius: calc(var(--radius-lg) - 4px); color: var(--text-2); background: transparent; font: inherit; font-weight: 650; cursor: pointer; }
-    .auth-tab[aria-selected="true"] { color: var(--text); background: var(--surface); box-shadow: var(--shadow-sm); }
+    .auth-copy { margin: 0 0 var(--space-6); color: var(--text-muted, #666666); }
+    .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1); padding: 4px; margin-bottom: var(--space-6); background: var(--surface, #f5f5f5); border-radius: var(--radius-lg); }
+    .auth-tab { min-height: 40px; border: 0; border-radius: calc(var(--radius-lg) - 4px); color: var(--text-muted, #666666); background: transparent; font: inherit; font-weight: 650; cursor: pointer; }
+    .auth-tab[aria-selected="true"] { color: var(--text); background: var(--surface-raised, #ffffff); box-shadow: var(--shadow-sm); }
     .auth-form { display: grid; gap: var(--space-4); }
     .auth-form[hidden] { display: none; }
     .field { display: grid; gap: var(--space-2); }
     .field label { font-weight: 600; }
+    .field-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+    .field-link { color: var(--primary); font-size: 0.875rem; font-weight: 500; text-decoration: none; }
+    .field-link:hover { text-decoration: underline; }
     .field input { min-height: 46px; padding: 0 var(--space-3); color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md); font: inherit; }
     .field input:focus { outline: 2px solid var(--primary); outline-offset: 1px; border-color: transparent; }
     .auth-submit { min-height: 46px; margin-top: var(--space-2); border: 0; border-radius: var(--radius-md); color: white; background: var(--primary); font: inherit; font-weight: 700; cursor: pointer; }
     .auth-submit:hover { filter: brightness(1.06); }
-    .form-error { min-height: 1.25rem; margin: 0; color: var(--danger); }
+    .form-error { min-height: 1.25rem; margin: 0; color: var(--error, #e74c3c); }
   </style>
 </head>
 <body>
@@ -42,7 +45,7 @@
       <p class="form-error" id="form-error" role="alert" aria-live="polite"></p>
       <form class="auth-form" id="login-form" aria-labelledby="login-tab">
         <div class="field"><label for="login-email">Email</label><input id="login-email" name="email" type="email" autocomplete="email" maxlength="254" required></div>
-        <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="100" required></div>
+        <div class="field"><div class="field-header"><label for="login-password">Password</label><a class="field-link" href="/forgot-password">Forgot password?</a></div><input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="100" required></div>
         <button class="auth-submit" type="submit">Sign in</button>
       </form>
       <form class="auth-form" id="register-form" aria-labelledby="register-tab" hidden>
@@ -122,6 +125,10 @@
 
     document.getElementById('login-form').addEventListener('submit', (event) => submitForm(event, 'login'));
     document.getElementById('register-form').addEventListener('submit', (event) => submitForm(event, 'register'));
+    const initialTab = new URLSearchParams(window.location.search).get('tab');
+    if (initialTab === 'register') {
+      selectMode('register');
+    }
     Auth.init();
   </script>
 </body>
