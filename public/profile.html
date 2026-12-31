@@ -45,7 +45,7 @@
           <a href="/profile.html" class="dropdown-item active">
             <i class="fas fa-user-circle"></i> My Profile
           </a>
-          <a href="/admin/dashboard.html" class="dropdown-item admin-only hidden">
+          <a href="/admin/" class="dropdown-item admin-only hidden">
             <i class="fas fa-shield-alt"></i> Admin Dashboard
           </a>
           <hr class="dropdown-divider">
@@ -196,69 +196,6 @@
       </section>
     </div>
   </main>
-
-  <!-- Auth Modal -->
-  <div class="modal-overlay" id="authModal">
-    <div class="modal-container">
-      <button class="modal-close" id="modalClose">
-        <svg class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
-      </button>
-      
-      <div class="modal-tabs">
-        <button class="modal-tab active" data-tab="login">Log in</button>
-        <button class="modal-tab" data-tab="register">Sign up</button>
-      </div>
-      
-      <div class="modal-content">
-        <!-- Login Form -->
-        <div class="tab-content active" id="loginTab">
-          <form id="loginForm" class="auth-form">
-            <div class="form-group">
-              <label for="loginEmail">Email</label>
-              <input type="email" id="loginEmail" name="email" required autocomplete="email">
-            </div>
-            
-            <div class="form-group">
-              <label for="loginPassword">Password</label>
-              <input type="password" id="loginPassword" name="password" required autocomplete="current-password">
-              <div style="margin-top:6px;text-align:right;">
-                <a href="/forgot-password" style="font-size:0.875rem;color:var(--primary,#e74c3c);text-decoration:none;">Forgot password?</a>
-              </div>
-            </div>
-            
-            <button type="submit" class="btn btn-primary btn-full">Log in</button>
-          </form>
-        </div>
-        
-        <!-- Register Form -->
-        <div class="tab-content" id="registerTab">
-          <form id="registerForm" class="auth-form">
-            <div class="form-group">
-              <label for="registerUsername">Username</label>
-              <input type="text" id="registerUsername" name="username" required minlength="3" maxlength="30" autocomplete="username">
-              <span class="form-hint">3-30 characters, letters and numbers only</span>
-            </div>
-            
-            <div class="form-group">
-              <label for="registerEmail">Email</label>
-              <input type="email" id="registerEmail" name="email" required autocomplete="email">
-            </div>
-            
-            <div class="form-group">
-              <label for="registerPassword">Password</label>
-              <input type="password" id="registerPassword" name="password" required minlength="8" autocomplete="new-password">
-              <span class="form-hint">Minimum 8 characters</span>
-            </div>
-            
-            <button type="submit" class="btn btn-primary btn-full">Create Account</button>
-          </form>
-        </div>
-      </div>
-    </div>
-  </div>
 
   <footer class="site-footer footer">
     <p id="footer-text">© 2026 MediaShare</p>

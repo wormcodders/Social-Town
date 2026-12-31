@@ -50,17 +50,90 @@
     likesList: document.getElementById('likesList'),
     commentsList: document.getElementById('commentsList'),
     
-    // Auth modal
-    authModal: document.getElementById('authModal'),
-    modalClose: document.getElementById('modalClose'),
-    modalTabs: document.querySelectorAll('.modal-tab'),
-    tabContents: document.querySelectorAll('.tab-content'),
-    loginForm: document.getElementById('loginForm'),
-    registerForm: document.getElementById('registerForm'),
-    
     // Toast
     toastContainer: document.getElementById('toastContainer')
   };
+
+  function redirectToLogin() {
+    window.location.replace('/login.html?redirect=/profile');
+  }
+
+  function applyUISettings(s) {
+    if (!s || typeof s !== 'object') return;
+
+    if (s.app_name) {
+      document.title = `My Profile — ${s.app_name}`;
+      const logoText = document.querySelector('.site-header .logo span:last-child');
+      if (logoText) logoText.textContent = s.app_name;
+    }
+
+    if (window.MediaWatermark) {
+      window.MediaWatermark.setSiteName(s.app_name || 'MediaShare');
+    }
+
+    const logoIcon = document.querySelector('.site-header .logo-icon');
+    if (logoIcon) {
+      const iconUrl = typeof s.app_icon_url === 'string' ? s.app_icon_url.trim() : '';
+      const isSafeIcon = iconUrl && (
+        (iconUrl.startsWith('/') && !iconUrl.startsWith('//')) ||
+        /^https?:\/\//i.test(iconUrl) ||
+        /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(iconUrl)
+      );
+      if (isSafeIcon) {
+        const img = document.createElement('img');
+        img.src = iconUrl;
+        img.alt = s.app_name || 'Logo';
+        img.style.width = '28px';
+        img.style.height = '28px';
+        img.style.objectFit = 'contain';
+        img.style.borderRadius = '6px';
+        img.style.display = 'block';
+        logoIcon.textContent = '';
+        logoIcon.appendChild(img);
+        logoIcon.style.background = 'transparent';
+        logoIcon.style.boxShadow = 'none';
+      } else {
+        logoIcon.innerHTML = '<i class="fas fa-play"></i>';
+        logoIcon.style.background = '';
+        logoIcon.style.boxShadow = '';
+      }
+    }
+
+    if (s.accent_color) {
+      document.documentElement.style.setProperty('--primary', s.accent_color);
+      document.documentElement.style.setProperty('--accent-pink', s.accent_color);
+    }
+
+    if (s.footer_text) {
+      const footerEl = document.getElementById('footer-text') || document.querySelector('.site-footer p');
+      if (footerEl) footerEl.textContent = s.footer_text;
+    }
+  }
+
+  async function loadAndApplyUISettings() {
+    try {
+      let cached = null;
+      try {
+        const raw = localStorage.getItem('ui_settings');
+        if (raw) cached = JSON.parse(raw);
+      } catch (e) {}
+      if (cached) applyUISettings(cached);
+
+      const res = await fetch('/api/public/ui-settings');
+      if (res.ok) {
+        const data = await res.json();
+        if (data.settings) {
+          if (window.MediaWatermark) window.MediaWatermark._fetchedFromServer = true;
+          applyUISettings(data.settings);
+          try {
+            localStorage.setItem('ui_settings', JSON.stringify(data.settings));
+          } catch (e) {}
+        }
+      }
+    } catch (err) {
+      console.warn('Could not load UI settings:', err);
+    }
+  }
 
   /**
    * Initialize the profile page
@@ -71,13 +144,14 @@
     currentUser = Auth.getUser();
     csrfToken = Auth.getCsrfToken();
 
-    // Check if user is logged in
+    // Redirect unauthenticated visitors to the standalone login page
     if (!currentUser) {
-      showAuthModal();
+      redirectToLogin();
       return;
     }
 
-    // Update UI
+    // Apply cached/live site branding and update UI
+    await loadAndApplyUISettings();
     updateHeaderUI();
     await loadProfile();
     setupEventListeners();
@@ -119,7 +193,7 @@
       if (!res.ok) {
         if (res.status === 401) {
           Auth.clearUser();
-          showAuthModal();
+          redirectToLogin();
           return;
         }
         throw new Error('Failed to load profile');
@@ -311,27 +385,6 @@
     // Logout
     elements.logoutBtn?.addEventListener('click', handleLogout);
     
-    // Login/Register buttons
-    elements.loginBtn?.addEventListener('click', () => showAuthModal('login'));
-    elements.registerBtn?.addEventListener('click', () => showAuthModal('register'));
-    
-    // Auth modal
-    elements.modalClose?.addEventListener('click', hideAuthModal);
-    elements.authModal?.addEventListener('click', (e) => {
-      if (e.target === elements.authModal) hideAuthModal();
-    });
-    
-    // Modal tabs
-    elements.modalTabs.forEach(tab => {
-      tab.addEventListener('click', () => switchAuthTab(tab.dataset.tab));
-    });
-    
-    // Login form
-    elements.loginForm?.addEventListener('submit', handleLogin);
-    
-    // Register form
-    elements.registerForm?.addEventListener('submit', handleRegister);
-    
     // Edit profile
     elements.editProfileBtn?.addEventListener('click', showEditSection);
     elements.cancelEditBtn?.addEventListener('click', hideEditSection);
@@ -384,47 +437,6 @@
       }, 500);
     } catch (err) {
       showToast('Logout failed', 'error');
-    }
-  }
-
-  /**
-   * Handle login form submission
-   */
-  async function handleLogin(e) {
-    e.preventDefault();
-    const form = e.target;
-    const email = form.email.value;
-    const password = form.password.value;
-
-    try {
-      await Auth.login(email, password);
-      hideAuthModal();
-      showToast('Welcome back!', 'success');
-      await loadProfile();
-      updateHeaderUI();
-    } catch (err) {
-      showToast(err.message || 'Login failed', 'error');
-    }
-  }
-
-  /**
-   * Handle register form submission
-   */
-  async function handleRegister(e) {
-    e.preventDefault();
-    const form = e.target;
-    const username = form.username.value;
-    const email = form.email.value;
-    const password = form.password.value;
-
-    try {
-      await Auth.register(username, email, password);
-      hideAuthModal();
-      showToast('Account created! Welcome!', 'success');
-      await loadProfile();
-      updateHeaderUI();
-    } catch (err) {
-      showToast(err.message || 'Registration failed', 'error');
     }
   }
 
@@ -634,40 +646,6 @@
     
     elements.likesList.classList.toggle('hidden', tab !== 'likes');
     elements.commentsList.classList.toggle('hidden', tab !== 'comments');
-  }
-
-  /**
-   * Show auth modal
-   */
-  function showAuthModal(defaultTab = 'login') {
-    elements.authModal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-    switchAuthTab(defaultTab);
-  }
-
-  /**
-   * Hide auth modal
-   */
-  function hideAuthModal() {
-    elements.authModal.classList.remove('active');
-    document.body.style.overflow = '';
-    
-    // Reset forms
-    elements.loginForm?.reset();
-    elements.registerForm?.reset();
-  }
-
-  /**
-   * Switch auth modal tab
-   */
-  function switchAuthTab(tab) {
-    elements.modalTabs.forEach(t => {
-      t.classList.toggle('active', t.dataset.tab === tab);
-    });
-    
-    elements.tabContents.forEach(content => {
-      content.classList.toggle('active', content.id === `${tab}Tab`);
-    });
   }
 
   /**

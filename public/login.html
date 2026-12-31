@@ -115,7 +115,11 @@
           }
           await Auth.register(username, email, password);
         }
-        window.location.assign('/dashboard');
+        const redirectParam = new URLSearchParams(window.location.search).get('redirect') || '';
+        const safeRedirect = (redirectParam.startsWith('/') && !redirectParam.startsWith('//') && !redirectParam.includes('\\'))
+          ? redirectParam
+          : '/dashboard';
+        window.location.assign(safeRedirect);
       } catch (submissionError) {
         error.textContent = submissionError.message || 'Could not complete that request. Try again.';
       } finally {
