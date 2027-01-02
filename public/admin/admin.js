@@ -386,7 +386,7 @@ async function loadEngagementSummary() {
           <img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(profile.name)}" class="fav-avatar" onerror="this.onerror=null;this.src=getInitialsAvatar('${escapeHtml(profile.name || 'Profile').replace(/'/g, "\\'")}')" />
           <div class="fav-info">
             <div class="fav-name-row">
-              <a href="/subject/${encodeURIComponent(profile.slug || profile.id)}" target="_blank" class="fav-profile-link" title="Open public profile">
+              <a href="/s/${encodeURIComponent(profile.slug || profile.id)}" target="_blank" class="fav-profile-link" title="Open public profile">
                 ${escapeHtml(profile.name)}
               </a>
               ${countryStr}
@@ -443,7 +443,7 @@ async function loadEngagementSummary() {
             <img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(p.name)}" class="fav-avatar" onerror="this.onerror=null;this.src=getInitialsAvatar('${escapeHtml(p.name || 'Profile').replace(/'/g, "\\'")}')" />
             <div class="fav-info">
               <div class="fav-name-row">
-                <a href="/subject/${encodeURIComponent(p.slug || p.id)}" target="_blank" class="fav-profile-link" title="Open public profile">
+                <a href="/s/${encodeURIComponent(p.slug || p.id)}" target="_blank" class="fav-profile-link" title="Open public profile">
                   ${escapeHtml(p.name)}
                 </a>
                 ${countryStr}
@@ -533,7 +533,7 @@ async function loadEngagementSummary() {
                 <div class="act-headline">
                   <strong>${userName}</strong>
                   <span>${isLike ? 'liked media on' : 'commented on'}</span>
-                  <a href="/subject/${encodeURIComponent(act.subject_slug || act.subject_id)}" target="_blank" class="act-subject-link">${subjName}</a>
+                  <a href="/s/${encodeURIComponent(act.subject_slug || act.subject_id)}" target="_blank" class="act-subject-link">${subjName}</a>
                 </div>
                 ${commentQuote}
                 <div class="act-meta">
@@ -3703,46 +3703,144 @@ function switchUserTab(tabName) {
   }
 }
 
-async function loadUserActivity(userId) {
+let userActivityState = {
+  userId: null,
+  filter: 'all',
+  offset: 0,
+  limit: 30,
+  items: [],
+};
+
+function renderUserActivityFilters(counts = {}, activeFilter = 'all', userId) {
+  const filtersEl = document.getElementById('user-activity-filters');
+  if (!filtersEl) return;
+  const defs = [
+    ['all', 'All'],
+    ['auth', 'Auth'],
+    ['subjects', 'Subjects'],
+    ['media', 'Media'],
+    ['engagement', 'Engagement'],
+    ['alerts', 'Alerts'],
+  ];
+  filtersEl.innerHTML = defs.map(([key, label]) => {
+    const isActive = key === activeFilter;
+    const count = Number(counts[key] || 0);
+    const activeStyle = isActive
+      ? 'background: var(--color-primary, #e74c3c); color: #fff; border-color: transparent;'
+      : 'background: rgba(148,163,184,0.12); color: inherit; border: 1px solid var(--border, #cbd5e1);';
+    return `<button type="button" class="btn btn-sm" style="padding:4px 10px;font-size:0.78rem;border-radius:999px;cursor:pointer;${activeStyle}" onclick="loadUserActivity(${Number(userId)}, '${key}', false)">${label} (${count})</button>`;
+  }).join('');
+}
+
+function buildActivityMetaPills(activity) {
+  const meta = activity?.meta || {};
+  const pills = [];
+  const pillStyle = 'display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:0.72rem;background:rgba(148,163,184,0.16);color:#475569;margin-right:4px;margin-top:4px;';
+
+  if (meta.ip_address) {
+    pills.push(`<span style="${pillStyle}">IP: ${escapeHtml(meta.ip_address)}</span>`);
+  }
+  if (meta.device) {
+    pills.push(`<span style="${pillStyle}">${escapeHtml(meta.device)}</span>`);
+  }
+  if (meta.status) {
+    const statusColor = (meta.status === 'hidden' || meta.status === 'unreviewed' || meta.status === 'hold')
+      ? 'background:rgba(239,68,68,0.14);color:#b91c1c;'
+      : 'background:rgba(16,185,129,0.14);color:#047857;';
+    pills.push(`<span style="${pillStyle}${statusColor}">${escapeHtml(meta.status)}</span>`);
+  }
+  if (meta.face_status && meta.face_status !== 'no_avatar') {
+    const pct = meta.similarity_percent != null ? ` ${meta.similarity_percent}%` : '';
+    const faceWarn = /flag|duplicate|mismatch|fail/i.test(meta.face_status);
+    const faceStyle = faceWarn ? 'background:rgba(245,158,11,0.16);color:#b45309;' : '';
+    pills.push(`<span style="${pillStyle}${faceStyle}">Face: ${escapeHtml(meta.face_status)}${escapeHtml(pct)}</span>`);
+  }
+  if (meta.slug && /^[-a-z0-9]+$/i.test(meta.slug)) {
+    pills.push(`<a href="/s/${encodeURIComponent(meta.slug)}" target="_blank" rel="noopener" style="${pillStyle}color:#2563eb;text-decoration:none;">View profile ↗</a>`);
+  }
+  return pills.length ? `<div style="display:flex;flex-wrap:wrap;gap:2px;margin-top:2px;">${pills.join('')}</div>` : '';
+}
+
+async function loadUserActivity(userId, filter = 'all', append = false) {
   const container = document.getElementById('user-activity-list');
-  container.innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading activity...</p></div>';
-  
+  const paginationEl = document.getElementById('user-activity-pagination');
+  if (!container) return;
+
+  if (!append) {
+    userActivityState = { userId, filter, offset: 0, limit: 30, items: [] };
+    container.innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading activity...</p></div>';
+    if (paginationEl) paginationEl.innerHTML = '';
+  }
+
+  const reqOffset = append ? userActivityState.offset : 0;
   try {
-    const data = await api(`/api/admin/users/${userId}/activity`);
-    
-    if (!data.activities || data.activities.length === 0) {
+    const params = new URLSearchParams({
+      filter,
+      limit: String(userActivityState.limit),
+      offset: String(reqOffset),
+    });
+    const data = await api(`/api/admin/users/${encodeURIComponent(userId)}/activity?${params.toString()}`);
+
+    renderUserActivityFilters(data.counts || {}, data.filter || filter, userId);
+
+    const newItems = Array.isArray(data.activities) ? data.activities : [];
+    userActivityState.items = append ? [...userActivityState.items, ...newItems] : newItems;
+    userActivityState.offset = userActivityState.items.length;
+
+    if (userActivityState.items.length === 0) {
       container.innerHTML = `
         <div class="empty-state" style="padding: 36px 20px; text-align: center;">
           <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2">
             <circle cx="12" cy="12" r="10"/>
             <polyline points="12 6 12 12 16 14"/>
           </svg>
-          <h3 style="margin-top: 10px; font-size: 1rem; color: #475569;">No Activity Yet</h3>
-          <p style="color: #94a3b8; font-size: 0.85rem;">Recent logins, uploads and actions will appear here</p>
+          <h3 style="margin-top: 10px; font-size: 1rem; color: #475569;">No Activity Found</h3>
+          <p style="color: #94a3b8; font-size: 0.85rem;">No events match this filter yet.</p>
         </div>`;
+      if (paginationEl) paginationEl.innerHTML = '';
       return;
     }
-    
-    container.innerHTML = data.activities.map(activity => `
+
+    container.innerHTML = userActivityState.items.map(activity => `
       <div class="activity-item">
         <div class="activity-icon">
           ${getActivitySvg(activity.type)}
         </div>
         <div class="activity-content">
           <div class="activity-text">${escapeHtml(activity.description)}</div>
+          ${buildActivityMetaPills(activity)}
           <div class="activity-time">${formatDate(activity.created_at)}</div>
         </div>
       </div>
     `).join('');
+
+    if (paginationEl) {
+      if (data.has_more) {
+        paginationEl.innerHTML = `<button type="button" class="btn btn-secondary btn-sm" onclick="loadUserActivity(${Number(userId)}, '${escapeHtml(data.filter || filter)}', true)">Load More (${userActivityState.items.length} of ${Number(data.total || userActivityState.items.length)})</button>`;
+      } else {
+        paginationEl.innerHTML = `<span style="font-size:0.78rem;color:#94a3b8;">Showing all ${userActivityState.items.length} of ${Number(data.total || userActivityState.items.length)} event(s)</span>`;
+      }
+    }
   } catch (err) {
-    container.innerHTML = `<div class="error-state"><p>Failed to load activity</p></div>`;
+    if (!append) {
+      container.innerHTML = `<div class="error-state"><p>Failed to load activity</p></div>`;
+    } else if (typeof showToast === 'function') {
+      showToast('Failed to load more activity', 'error');
+    }
   }
 }
 
+window.loadUserActivity = loadUserActivity;
+
 function getActivitySvg(type) {
   switch (type) {
+    case 'signup':
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>`;
     case 'login':
       return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>`;
+    case 'password_reset_request':
+    case 'password_reset_used':
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
     case 'subject_create':
       return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>`;
     case 'media_upload':
@@ -3751,6 +3849,13 @@ function getActivitySvg(type) {
       return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
     case 'comment':
       return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+    case 'subject_follow':
+    case 'user_follow':
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/></svg>`;
+    case 'share':
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`;
+    case 'face_alert':
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
     case 'profile_update':
       return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
     default:

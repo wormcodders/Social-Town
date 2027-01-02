@@ -5315,4 +5315,229 @@ body {
     justify-content: space-between;
     width: 100%;
   }
+
+  /* Fix giant vertical gap: flex-basis: 300px becomes height in column layout */
+  .view-header-left {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .view-header h1,
+  .view-header .view-title {
+    font-size: 1.5rem;
+    line-height: 1.2;
+  }
+
+  .view-header-actions {
+    width: 100%;
+  }
+
+  /* Prevent selects/inputs from overlapping chevrons or crushing adjacent buttons */
+  .form-input,
+  .form-select,
+  .form-textarea {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  .form-select {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-right: 34px;
+  }
+
+  .input-with-toggle {
+    flex-wrap: wrap;
+  }
+
+  .input-with-toggle .form-input {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+
+  .filter-group {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .filter-select {
+    flex: 1 1 140px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* Responsive card layout for Subjects list (no clipped right-side actions) */
+  #subjects-list-header {
+    display: none;
+  }
+
+  .data-item.subject-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .data-item.subject-item .subject-col-checkbox {
+    order: 1;
+    width: auto;
+    flex: 0 0 auto;
+  }
+
+  .data-item.subject-item .subject-col-name {
+    order: 2;
+    flex: 1 1 calc(100% - 60px);
+    min-width: 0;
+  }
+
+  .data-item.subject-item .subject-title-line {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+
+  .data-item.subject-item .subject-col-status,
+  .data-item.subject-item .subject-col-featured,
+  .data-item.subject-item .subject-col-media,
+  .data-item.subject-item .subject-col-created {
+    order: 3;
+    flex: 0 0 auto;
+  }
+
+  .data-item.subject-item .subject-col-actions {
+    order: 4;
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+
+  /* Responsive card layout for Users list (no clipped email or actions) */
+  #users-list-header {
+    display: none;
+  }
+
+  .data-item.user-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .data-item.user-item .user-col-checkbox {
+    order: 1;
+    flex: 0 0 auto;
+  }
+
+  .data-item.user-item .user-col-name {
+    order: 2;
+    flex: 1 1 calc(100% - 60px);
+    min-width: 0;
+  }
+
+  .data-item.user-item .user-col-email {
+    order: 3;
+    width: 100%;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .data-item.user-item .user-col-role,
+  .data-item.user-item .user-col-status,
+  .data-item.user-item .user-col-joined {
+    order: 4;
+    flex: 0 0 auto;
+  }
+
+  .data-item.user-item .user-col-actions {
+    order: 5;
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+
+  /* Compact 2-column media gallery on phones */
+  .media-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  /* Engagement & AI cards tighten cleanly */
+  .engagement-card,
+  .leaderboard-panel,
+  .activity-panel,
+  .ai-card {
+    min-width: 0;
+    padding: 14px;
+  }
+
+  .act-headline {
+    flex-wrap: wrap;
+  }
+
+  /* Modals & User Detail tabs */
+  .modal-user-detail {
+    width: 96vw;
+    max-height: 92vh;
+  }
+
+  .modal-user-detail .modal-header,
+  .modal-user-detail .modal-body {
+    padding: 14px;
+  }
+
+  .user-tabs {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+    gap: 4px;
+  }
+
+  .user-tab {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 8px 12px;
+    font-size: 0.8125rem;
+  }
+
+  .user-profile-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .user-profile-details,
+  .media-detail-meta {
+    grid-template-columns: 1fr;
+  }
+
+  /* Full-width bottom bulk action bar on phones */
+  .bulk-action-bar {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    transform: translateY(120px);
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 12px;
+    max-width: none;
+  }
+
+  .bulk-action-bar.show {
+    transform: translateY(0);
+  }
+
+  .bulk-info {
+    padding-right: 0;
+    border-right: none;
+  }
 }

@@ -2273,57 +2273,438 @@ router.get('/users/:id/detail', adminAuth, asyncHandler(async (req, res) => {
   res.json(user);
 }));
 
-// GET /api/admin/users/:id/activity - Get user activity log
-router.get('/users/:id/activity', adminAuth, asyncHandler(async (req, res) => {
-  const userId = req.params.id;
-  const limit = parseInt(req.query.limit) || 50;
-  const offset = parseInt(req.query.offset) || 0;
+function parseActivityTimestampMs(value) {
+  if (!value) return 0;
+  if (value instanceof Date) return value.getTime() || 0;
+  const raw = String(value).trim();
+  if (!raw) return 0;
+  // SQLite CURRENT_TIMESTAMP / datetime('now') omits timezone; treat it as UTC
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
 
-  // Get user logins (graceful fallback if table doesn't exist)
-  let logins = [];
-  try {
-    logins = await dbAll(`
-      SELECT 'login' as type, 
-             'Logged in' as description,
-             created_at
-      FROM user_sessions 
-      WHERE user_id = ?
-      ORDER BY created_at DESC
-      LIMIT ? OFFSET ?
-    `, [userId, limit, offset]);
-  } catch (e) {
-    logins = [];
+function summarizeUserAgent(ua) {
+  const raw = String(ua || '').trim();
+  if (!raw) return '';
+  let browser = 'Browser';
+  if (/Edg\//i.test(raw)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(raw)) browser = 'Opera';
+  else if (/Chrome\//i.test(raw) && !/Chromium/i.test(raw)) browser = 'Chrome';
+  else if (/Firefox\//i.test(raw)) browser = 'Firefox';
+  else if (/Safari\//i.test(raw) && !/Chrome\//i.test(raw)) browser = 'Safari';
+  else if (/curl/i.test(raw)) browser = 'curl';
+
+  let os = '';
+  if (/iPhone|iPad|iPod/i.test(raw)) os = 'iOS';
+  else if (/Android/i.test(raw)) os = 'Android';
+  else if (/Windows/i.test(raw)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(raw)) os = 'macOS';
+  else if (/Linux/i.test(raw)) os = 'Linux';
+
+  return os ? `${browser} on ${os}` : browser;
+}
+
+function formatActivitySnippet(text, maxLen = 80) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+// GET /api/admin/users/:id/activity - Get comprehensive user activity log using existing tables only
+router.get('/users/:id/activity', adminAuth, asyncHandler(async (req, res) => {
+  const userId = parseInt(req.params.id, 10);
+  if (!userId || Number.isNaN(userId)) {
+    return res.status(400).json({ error: 'Invalid user ID' });
   }
 
-  // Get subject creations
-  const subjects = await dbAll(`
-    SELECT 'subject_create' as type,
-           'Created subject "' || name || '"' as description,
-           created_at
-    FROM subjects
-    WHERE user_id = ?
-    ORDER BY created_at DESC
-    LIMIT ? OFFSET ?
-  `, [userId, limit, offset]);
+  const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 50));
+  const offset = Math.max(0, Math.min(5000, parseInt(req.query.offset, 10) || 0));
+  const allowedFilters = new Set(['all', 'auth', 'subjects', 'media', 'engagement', 'alerts']);
+  const rawFilter = String(req.query.filter || 'all').trim().toLowerCase();
+  const filter = allowedFilters.has(rawFilter) ? rawFilter : 'all';
+  const fetchWindow = Math.min(offset + limit, 500);
 
-  // Get media uploads
-  const media = await dbAll(`
-    SELECT 'media_upload' as type,
-           'Uploaded media to "' || COALESCE(s.name, 'Unknown') || '"' as description,
-           m.created_at
-    FROM media m
-    LEFT JOIN subjects s ON m.subject_id = s.id
-    WHERE m.user_id = ?
-    ORDER BY m.created_at DESC
-    LIMIT ? OFFSET ?
-  `, [userId, limit, offset]);
+  const safeCount = async (sql, params) => {
+    try {
+      const row = await dbGet(sql, params);
+      return Number(row?.cnt || 0);
+    } catch (_) {
+      return 0;
+    }
+  };
+  const safeAll = async (sql, params) => {
+    try {
+      return await dbAll(sql, params);
+    } catch (_) {
+      return [];
+    }
+  };
 
-  // Combine and sort by date
-  const activities = [...logins, ...subjects, ...media]
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-    .slice(0, limit);
+  const userRow = await dbGet(
+    'SELECT id, username, created_at, updated_at FROM users WHERE id = ?',
+    [userId]
+  );
+  if (!userRow) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+  const userCreatedMs = parseActivityTimestampMs(userRow.created_at);
 
-  res.json({ activities, total: activities.length });
+  const needAuth = filter === 'all' || filter === 'auth';
+  const needSubjects = filter === 'all' || filter === 'subjects';
+  const needMedia = filter === 'all' || filter === 'media';
+  const needEngagement = filter === 'all' || filter === 'engagement';
+  const needAlerts = filter === 'all' || filter === 'alerts';
+
+  const [
+    firstSessionRow,
+    sessionCount,
+    resetReqCount,
+    resetUsedCount,
+    subjectCount,
+    mediaCount,
+    commentCount,
+    likeCount,
+    subjectFollowCount,
+    userFollowCount,
+    shareCount,
+    alertCount,
+    sessions,
+    resets,
+    subjects,
+    mediaRows,
+    comments,
+    likes,
+    subjectFollows,
+    userFollows,
+    shares,
+    faceAlerts,
+  ] = await Promise.all([
+    needAuth
+      ? dbGet('SELECT MIN(id) as first_id FROM user_sessions WHERE user_id = ?', [userId]).catch(() => null)
+      : null,
+    safeCount('SELECT COUNT(*) as cnt FROM user_sessions WHERE user_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM password_reset_tokens WHERE user_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM password_reset_tokens WHERE user_id = ? AND used_at IS NOT NULL', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM subjects WHERE user_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM media WHERE user_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM comments WHERE user_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM likes WHERE user_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM subject_follows WHERE user_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM follows WHERE follower_id = ?', [userId]),
+    safeCount('SELECT COUNT(*) as cnt FROM media_shares WHERE user_id = ?', [userId]),
+    safeCount(
+      `SELECT COUNT(*) as cnt
+       FROM face_matches fm
+       LEFT JOIN subjects s ON s.id = fm.subject_id
+       LEFT JOIN media m ON m.id = fm.media_id
+       WHERE s.user_id = ? OR m.user_id = ?`,
+      [userId, userId]
+    ),
+    needAuth
+      ? safeAll(
+          `SELECT id, ip_address, user_agent, created_at
+           FROM user_sessions
+           WHERE user_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needAuth
+      ? safeAll(
+          `SELECT id, requested_ip, used_at, created_at
+           FROM password_reset_tokens
+           WHERE user_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needSubjects
+      ? safeAll(
+          `SELECT id, name, slug, is_active, avatar_face_status, duplicate_match_percent, created_at
+           FROM subjects
+           WHERE user_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needMedia
+      ? safeAll(
+          `SELECT m.id, m.type, m.status, m.face_match_status, m.face_match_percent, m.created_at,
+                  s.name as subject_name, s.slug as subject_slug
+           FROM media m
+           LEFT JOIN subjects s ON m.subject_id = s.id
+           WHERE m.user_id = ?
+           ORDER BY m.created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needEngagement
+      ? safeAll(
+          `SELECT c.id, c.content, c.media_id, c.created_at,
+                  s.name as subject_name, s.slug as subject_slug
+           FROM comments c
+           LEFT JOIN media m ON m.id = c.media_id
+           LEFT JOIN subjects s ON s.id = m.subject_id
+           WHERE c.user_id = ?
+           ORDER BY c.created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needEngagement
+      ? safeAll(
+          `SELECT l.id, l.media_id, l.created_at,
+                  m.type as media_type, s.name as subject_name, s.slug as subject_slug
+           FROM likes l
+           LEFT JOIN media m ON m.id = l.media_id
+           LEFT JOIN subjects s ON s.id = m.subject_id
+           WHERE l.user_id = ?
+           ORDER BY l.created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needEngagement
+      ? safeAll(
+          `SELECT sf.id, sf.created_at, s.name as subject_name, s.slug as subject_slug
+           FROM subject_follows sf
+           JOIN subjects s ON s.id = sf.subject_id
+           WHERE sf.user_id = ?
+           ORDER BY sf.created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needEngagement
+      ? safeAll(
+          `SELECT f.id, f.created_at, u.username as target_username
+           FROM follows f
+           JOIN users u ON u.id = f.following_id
+           WHERE f.follower_id = ?
+           ORDER BY f.created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needEngagement
+      ? safeAll(
+          `SELECT sh.id, sh.media_id, sh.created_at,
+                  s.name as subject_name, s.slug as subject_slug
+           FROM media_shares sh
+           LEFT JOIN subjects s ON s.id = sh.subject_id
+           WHERE sh.user_id = ?
+           ORDER BY sh.created_at DESC
+           LIMIT ?`,
+          [userId, fetchWindow]
+        )
+      : [],
+    needAlerts
+      ? safeAll(
+          `SELECT fm.id, fm.type, fm.similarity_percent, fm.status, fm.created_at,
+                  s.name as subject_name, s.slug as subject_slug
+           FROM face_matches fm
+           LEFT JOIN subjects s ON s.id = fm.subject_id
+           LEFT JOIN media m ON m.id = fm.media_id
+           WHERE s.user_id = ? OR m.user_id = ?
+           ORDER BY fm.created_at DESC
+           LIMIT ?`,
+          [userId, userId, fetchWindow]
+        )
+      : [],
+  ]);
+
+  const counts = {
+    auth: sessionCount + resetReqCount + resetUsedCount,
+    subjects: subjectCount,
+    media: mediaCount,
+    engagement: commentCount + likeCount + subjectFollowCount + userFollowCount + shareCount,
+    alerts: alertCount,
+  };
+  counts.all = counts.auth + counts.subjects + counts.media + counts.engagement + counts.alerts;
+
+  const events = [];
+
+  const firstSessionId = firstSessionRow?.first_id ?? null;
+
+  for (const s of sessions) {
+    const tsMs = parseActivityTimestampMs(s.created_at);
+    const isFirstSession = firstSessionId !== null && String(s.id) === String(firstSessionId);
+    const isSignup = isFirstSession && userCreatedMs > 0 && tsMs > 0 && Math.abs(tsMs - userCreatedMs) <= 15000;
+    events.push({
+      type: isSignup ? 'signup' : 'login',
+      category: 'auth',
+      description: isSignup ? 'Signed up and started first session' : 'Logged in',
+      created_at: s.created_at,
+      ts_ms: tsMs,
+      meta: {
+        ip_address: s.ip_address || '',
+        device: summarizeUserAgent(s.user_agent),
+      },
+    });
+  }
+
+  for (const r of resets) {
+    events.push({
+      type: 'password_reset_request',
+      category: 'auth',
+      description: 'Requested a password reset link',
+      created_at: r.created_at,
+      ts_ms: parseActivityTimestampMs(r.created_at),
+      meta: {
+        ip_address: r.requested_ip || '',
+      },
+    });
+    if (r.used_at) {
+      events.push({
+        type: 'password_reset_used',
+        category: 'auth',
+        description: 'Reset link used (password updated or superseded)',
+        created_at: r.used_at,
+        ts_ms: parseActivityTimestampMs(r.used_at),
+        meta: {
+          ip_address: r.requested_ip || '',
+        },
+      });
+    }
+  }
+
+  for (const subj of subjects) {
+    events.push({
+      type: 'subject_create',
+      category: 'subjects',
+      description: `Created subject "${subj.name || 'Untitled'}"`,
+      created_at: subj.created_at,
+      ts_ms: parseActivityTimestampMs(subj.created_at),
+      meta: {
+        slug: subj.slug || '',
+        status: Number(subj.is_active) === 0 ? 'hidden' : 'active',
+        face_status: subj.avatar_face_status || '',
+        similarity_percent: subj.duplicate_match_percent != null ? Math.round(Number(subj.duplicate_match_percent)) : null,
+      },
+    });
+  }
+
+  for (const m of mediaRows) {
+    const kind = String(m.type || 'media').toLowerCase() === 'video' ? 'video' : 'photo';
+    events.push({
+      type: 'media_upload',
+      category: 'media',
+      description: `Uploaded ${kind} to "${m.subject_name || 'Unknown'}"`,
+      created_at: m.created_at,
+      ts_ms: parseActivityTimestampMs(m.created_at),
+      meta: {
+        slug: m.subject_slug || '',
+        media_type: kind,
+        status: m.status || '',
+        face_status: m.face_match_status || '',
+        similarity_percent: m.face_match_percent != null ? Math.round(Number(m.face_match_percent)) : null,
+      },
+    });
+  }
+
+  for (const c of comments) {
+    const snippet = formatActivitySnippet(c.content);
+    const target = c.subject_name ? ` on "${c.subject_name}"` : '';
+    events.push({
+      type: 'comment',
+      category: 'engagement',
+      description: `Commented${target}${snippet ? `: "${snippet}"` : ''}`,
+      created_at: c.created_at,
+      ts_ms: parseActivityTimestampMs(c.created_at),
+      meta: {
+        slug: c.subject_slug || '',
+      },
+    });
+  }
+
+  for (const l of likes) {
+    const kind = String(l.media_type || 'media').toLowerCase() === 'video' ? 'video' : 'photo';
+    events.push({
+      type: 'like',
+      category: 'engagement',
+      description: `Liked a ${kind} on "${l.subject_name || 'Unknown'}"`,
+      created_at: l.created_at,
+      ts_ms: parseActivityTimestampMs(l.created_at),
+      meta: {
+        slug: l.subject_slug || '',
+      },
+    });
+  }
+
+  for (const sf of subjectFollows) {
+    events.push({
+      type: 'subject_follow',
+      category: 'engagement',
+      description: `Followed subject "${sf.subject_name || 'Unknown'}"`,
+      created_at: sf.created_at,
+      ts_ms: parseActivityTimestampMs(sf.created_at),
+      meta: {
+        slug: sf.subject_slug || '',
+      },
+    });
+  }
+
+  for (const f of userFollows) {
+    events.push({
+      type: 'user_follow',
+      category: 'engagement',
+      description: `Followed user @${f.target_username || 'unknown'}`,
+      created_at: f.created_at,
+      ts_ms: parseActivityTimestampMs(f.created_at),
+      meta: {},
+    });
+  }
+
+  for (const sh of shares) {
+    events.push({
+      type: 'share',
+      category: 'engagement',
+      description: `Shared "${sh.subject_name || 'Unknown'}"`,
+      created_at: sh.created_at,
+      ts_ms: parseActivityTimestampMs(sh.created_at),
+      meta: {
+        slug: sh.subject_slug || '',
+      },
+    });
+  }
+
+  for (const fm of faceAlerts) {
+    const pct = fm.similarity_percent != null ? `${Math.round(Number(fm.similarity_percent))}%` : '';
+    const label = fm.type === 'duplicate_profile' ? 'Duplicate profile alert' : 'Face consistency alert';
+    events.push({
+      type: 'face_alert',
+      category: 'alerts',
+      description: `${label} on "${fm.subject_name || 'Unknown'}"${pct ? ` (${pct})` : ''}`,
+      created_at: fm.created_at,
+      ts_ms: parseActivityTimestampMs(fm.created_at),
+      meta: {
+        slug: fm.subject_slug || '',
+        status: fm.status || 'unreviewed',
+        similarity_percent: fm.similarity_percent != null ? Math.round(Number(fm.similarity_percent)) : null,
+      },
+    });
+  }
+
+  events.sort((a, b) => b.ts_ms - a.ts_ms);
+  const sliced = events.slice(offset, offset + limit).map(({ ts_ms, ...rest }) => rest);
+  const total = counts[filter] ?? counts.all;
+
+  res.json({
+    activities: sliced,
+    total,
+    counts,
+    filter,
+    limit,
+    offset,
+    has_more: offset + sliced.length < Math.min(total, 500),
+  });
 }));
 
 // GET /api/admin/users/:id/media - Get user's media

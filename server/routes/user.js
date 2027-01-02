@@ -49,8 +49,8 @@ const router = express.Router();
  */
 async function recordUserSession(userId, req) {
   try {
-    const ipAddress = (req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || '').slice(0, 100);
-    const userAgent = (req.headers['user-agent'] || '').slice(0, 500);
+    const ipAddress = String(resolveClientIp(req) || '').slice(0, 100);
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 500);
     await dbRun(
       `INSERT INTO user_sessions (user_id, ip_address, user_agent, created_at)
        VALUES (?, ?, ?, datetime('now'))`,
@@ -161,6 +161,11 @@ router.post('/login', asyncHandler(async (req, res) => {
   const validPassword = await bcrypt.compare(password, user.password_hash);
   if (!validPassword) {
     return res.status(401).json({ error: 'Invalid email or password' });
+  }
+
+  // Enforce admin bans / account suspension
+  if (Number(user.is_active) === 0 || String(user.status || '').trim().toLowerCase() === 'banned') {
+    return res.status(403).json({ error: 'Your account has been suspended.' });
   }
 
   // Generate JWT
